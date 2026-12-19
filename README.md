@@ -1,5 +1,13 @@
 # Workflow Atlas
 
+<p align="center">
+  <a href="https://github.com/HuangWeiLong-dot/dsh-workflow-atlas/releases"><img src="https://img.shields.io/github/v/release/HuangWeiLong-dot/dsh-workflow-atlas?display_name=tag&sort=semver&style=flat-square" alt="GitHub release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/HuangWeiLong-dot/dsh-workflow-atlas?style=flat-square" alt="GitHub license"></a>
+  <a href="https://github.com/HuangWeiLong-dot/dsh-workflow-atlas/stargazers"><img src="https://img.shields.io/github/stars/HuangWeiLong-dot/dsh-workflow-atlas?style=flat-square" alt="GitHub stars"></a>
+  <a href="https://github.com/HuangWeiLong-dot/dsh-workflow-atlas/commits/main"><img src="https://img.shields.io/github/last-commit/HuangWeiLong-dot/dsh-workflow-atlas?style=flat-square" alt="GitHub last commit"></a>
+  <a href="https://github.com/HuangWeiLong-dot/dsh-workflow-atlas/issues"><img src="https://img.shields.io/github/issues/HuangWeiLong-dot/dsh-workflow-atlas?style=flat-square" alt="GitHub issues"></a>
+</p>
+
 A self-contained DeepSeek Harness (DSH) Host + Client plugin for running a **Main leader (+ optional Company preset) → Staffing → Plan → Review → Human approval → Bounded execution → Acceptance → Retrospective** workflow.
 
 Workflow Atlas owns its employee roster, company templates, run state, staffing UI and DSH skill bindings. It does not read or require any other plugin.
