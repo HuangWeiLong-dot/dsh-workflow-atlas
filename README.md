@@ -4,6 +4,46 @@ A self-contained DeepSeek Harness (DSH) Host + Client plugin for running a **Mai
 
 Workflow Atlas owns its employee roster, company templates, run state, staffing UI and DSH skill bindings. It does not read or require any other plugin.
 
+## Interface previews
+
+Static previews rendered from the current client palette, copy and control hierarchy (`docs/showcase.html`). Sample run data is illustrative, not a live conversation or an audit record.
+
+### Conversation Dock · persistent Main Leader
+
+Choose the main leader for the conversation and optionally attach a Company team preset. The Dock stays mounted while idle and never creates child agents just by selecting a leader.
+
+<img src="docs/screenshots/01-dock-idle.png" alt="Workflow Atlas Dock idle: choose a persistent main leader and an optional company preset" width="100%">
+
+### Staffing gate · Planner, Worker, independent Reviewer
+
+After `classify`, the Dock expands a **Confirm the team** panel. Every lane gets three separately configurable seats and skill lists; no child is spawned until the user confirms the team.
+
+<img src="docs/screenshots/02-staffing.png" alt="Workflow Atlas staffing gate with separate Planner, Worker and independent Reviewer selectors" width="100%">
+
+### Human plan gate · explicit approval, Cancel plan and Archive run
+
+Planner and independent Reviewer results appear in the live stage rail. The human can only insert or copy the readable approval sentence and send it in their own message; Atlas never approves for them. **Cancel plan** returns the lane to `changes-requested`. **Archive run** removes an obsolete run from the Dock while keeping it in audit history.
+
+<img src="docs/screenshots/03-plan-approval.png" alt="Workflow Atlas plan approval gate with approval sentence, Cancel plan and Archive run controls" width="100%">
+
+### Native DSH settings · organization, seats and budgets
+
+The plugin's own Settings page lists Companies and Employees, exposes installed Skill and local model discovery in the editors, and supports JSON export/import. Built-in companies remain read-only templates.
+
+<img src="docs/screenshots/04-organization.png" alt="Workflow Atlas native settings page showing built-in company templates, leaders, members, seats and budgets" width="100%">
+
+### Run audit history
+
+The Runs tab keeps archived and active runs in one audit trail, including main leader, confirmed staffing, actual child agents, requirements and decisions. Confirmed staffing that differs from the actual spawned seats is flagged.
+
+<img src="docs/screenshots/05-run-history.png" alt="Workflow Atlas run audit history with active, archived and delivered runs" width="100%">
+
+### One `/atlas` command · native popup menu
+
+One top-level slash command opens a searchable, localized menu containing Atlas subcommands and every employee as a main-leader choice. It does not add multiple top-level Atlas commands.
+
+<img src="docs/screenshots/06-slash-menu.png" alt="Workflow Atlas slash command popup menu with subcommands and main-leader choices" width="100%">
+
 ## What is implemented
 
 ### 1. Atlas-owned organization
