@@ -1,0 +1,14 @@
+- insert:
+    - id: workflow-atlas
+      name: dsh-workflow-atlas
+      config:
+        # Leave empty to store under $DSH_HOME/workflow-atlas.
+        dataDir: ''
+        # Optional default model route for planners, reviewers and workers, e.g.
+        # route:
+        #   provider: xdpool-global
+        #   model: deepseek-v4.1-flash
+        route: null
+        roles: {}
+        timeoutMs: 300000
+        maxWorkers: 6

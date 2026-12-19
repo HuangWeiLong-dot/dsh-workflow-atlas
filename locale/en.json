@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workflow Atlas",
+    "description": "Stage-gated Manager–Planner–Worker workflow: confirm brief, plan with read-only children or your own plan, independently review, approve a digest-bound plan as the user, dispatch bounded workers, accept delivery and record lessons. Adds workflow_atlas, atlas_worker_read/write/report tools, a composer status bar and a /atlas command. Configure route {provider, model} for automatic child runs; human confirmation lines only count when you send them in chat."
+  }
+}

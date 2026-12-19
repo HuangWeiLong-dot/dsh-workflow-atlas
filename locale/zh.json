@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workflow Atlas 工作流图集",
+    "description": "带阶段门禁的 Manager–Planner–Worker 工作流：确认 Brief、只读 Planner/Lead 规划、独立 Review、用户以摘要确认计划、受限 Worker 执行、用户验收与复盘沉淀。提供 workflow_atlas 与 atlas_worker_* 工具、输入框状态栏和 /atlas 命令。自动子代理需在插件配置中设置 route {provider, model}；人工确认口令只有由你在对话中亲自发送才生效。"
+  }
+}
