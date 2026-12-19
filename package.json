@@ -1,9 +1,16 @@
 {
   "name": "dsh-workflow-atlas",
-  "version": "0.2.0",
-  "private": true,
+  "version": "0.2.1",
   "description": "Self-contained Workflow Atlas plugin for DSH: built-in and custom Company/Employee rosters, user-selected main leader, interactive staffing confirmation of employees, independent reviewers and installed DSH skills, bounded child agents, readable human approvals and a native composer dock.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HuangWeiLong-dot/dsh-workflow-atlas.git"
+  },
+  "homepage": "https://github.com/HuangWeiLong-dot/dsh-workflow-atlas#readme",
+  "bugs": {
+    "url": "https://github.com/HuangWeiLong-dot/dsh-workflow-atlas/issues"
+  },
   "type": "module",
   "engines": {
     "dsh": "^0.3.0-rc.4",
