@@ -46,7 +46,7 @@ The Runs tab keeps archived and active runs in one audit trail, including main l
 
 One top-level slash command opens a searchable, localized menu containing Atlas subcommands and every employee as a main-leader choice. It does not add multiple top-level Atlas commands.
 
-<img src="docs/screenshots/06-slash-menu.png" alt="Workflow Atlas slash command popup menu with subcommands and main-leader choices" width="100%">
+<img src="docs/screenshots/06-atlas-command-menu.png" alt="Workflow Atlas slash command popup menu with subcommands and main-leader choices" width="100%">
 
 ## What is implemented
 
