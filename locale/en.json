@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Workflow Atlas",
-    "description": "Stage-gated Manager–Planner–Worker workflow: confirm brief, plan with read-only children or your own plan, independently review, approve a digest-bound plan as the user, dispatch bounded workers, accept delivery and record lessons. Adds workflow_atlas, atlas_worker_read/write/report tools, a composer status bar and a /atlas command. Configure route {provider, model} for automatic child runs; human confirmation lines only count when you send them in chat."
+    "description": "Self-contained Workflow Atlas plugin for DSH. Users choose an independent, persistent main leader for a conversation; the leader role context is injected immediately and can be cleared. A Company/team preset is optional and supplies seats, roster and budgets without binding the leader. After classification the user confirms a Planner, Worker and independent Reviewer plus Skills for every lane before any child spawns. Includes Atlas-owned Company/Employee settings with local model/Skill auto-discovery, audit history, atomic JSON import/export, readable human approvals and one icon-bearing /atlas command menu."
   }
 }

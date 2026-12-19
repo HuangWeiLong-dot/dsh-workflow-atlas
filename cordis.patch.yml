@@ -10,5 +10,9 @@
         #   model: deepseek-v4.1-flash
         route: null
         roles: {}
+        # Child agents use the standard preset so DSH's skill tool/catalog is available under the Atlas guard.
+        # childPreset: standard
+        # Atlas owns employees and companies in <dataDir>/organization.json.
+        # Create them with workflow_atlas save_employee/save_company or the dock HTTP bridge; no external role plugin is used.
         timeoutMs: 300000
         maxWorkers: 6

@@ -70,7 +70,7 @@ export function saveRun(dataDir,run) {
 export function createRun({ title, workspace, contextRoot }) {
   const cwd=workspacePath(workspace);
   return {format:1,id:`atlas-${randomUUID().slice(0,12)}`,title:word(title,'title',240),workspace:cwd,contextRoot:contextRoot??null,createdAt:now(),updatedAt:now(),revision:1,stage:'align',tier:null,
-    brief:{goal:'',acceptance:[],constraints:[],evidence:[],outOfScope:[],accepted:false,acceptedBy:null,acceptedAt:null},briefDraft:null,classification:null,laneState:[],lanes:[],planVersion:0,approval:null,reviewRuns:[],changes:[],deferred:null,delivery:null,approvalHistory:[],artifacts:[],incidents:[],workers:[]};
+    brief:{goal:'',acceptance:[],constraints:[],evidence:[],outOfScope:[],accepted:false,acceptedBy:null,acceptedAt:null},briefDraft:null,classification:null,laneState:[],lanes:[],planVersion:0,approval:null,reviewRuns:[],changes:[],deferred:null,delivery:null,approvalHistory:[],artifacts:[],incidents:[],workers:[],spawns:[],lastHumanMessageSeq:0};
 }
 export function bump(run, expected) {
   if(expected!==undefined && expected!==run.revision)throw new Error(`Revision conflict (got ${expected}, current ${run.revision})`);
@@ -99,10 +99,10 @@ export function previewBrief(run,expected) {
   return run;
 }
 export function briefConfirmation(run){ if(!run.briefDraft)throw new Error('Preview the brief first');return {runId:run.id,briefDigest:digest(run.briefDraft),request:'Confirm the brief goal, scope, acceptance, constraints and evidence in your own message'} ; }
-export function confirmBrief(run,{expected,actor,directive}) {
+export function confirmBrief(run,{expected,actor,directive,messageSeq}) {
   bump(run,expected);if(run.stage!=='align'||!run.briefDraft||digest(run.brief) !== digest(run.briefDraft))throw new Error('Preview a fresh brief first');
   if(actor!=='human'||directive!==run.id)throw new Error('Only a fresh explicit human message can confirm the brief');
-  validateBriefInput(run.brief);run.brief.confirmed=true;run.brief.accepted=true;run.brief.acceptedBy='human';run.brief.acceptedAt=now();run.approval=null;run.approvalHistory.push({kind:'brief',digest:digest(run.brief),at:run.brief.acceptedAt,actor:'human'});run.stage='branch';return run;
+  validateBriefInput(run.brief);run.brief.confirmed=true;run.brief.accepted=true;run.brief.acceptedBy='human';run.brief.acceptedAt=now();run.approval=null;run.approvalHistory.push({kind:'brief',digest:digest(run.brief),at:run.brief.acceptedAt,actor:'human',...(Number.isInteger(messageSeq)?{messageSeq}:{})});run.stage='branch';return run;
 }
 export function classify(run,{tier,lanes,expected}) {
   bump(run,expected);if(run.stage!=='align' && run.stage!=='branch')throw new Error('A fresh plan is required after changes or delivery');if(!run.brief.confirmed && run.stage==='align')throw new Error('Confirm brief first');
@@ -125,6 +125,7 @@ export function classify(run,{tier,lanes,expected}) {
 }
 export function setPlan(run,{laneId,plan,expected,revise=false}) {
   bump(run,expected);const lane=run.lanes.find(l=>l.id===laneId);if(!lane||(run.stage!=='branch'&&!(revise&&run.stage==='lead_review')))throw new Error('Unknown lane or stage');
+  if(lane.plan&&!revise&&lane.status!=='changes-requested')throw new Error('Lane already has a current plan; pass revise:true to replace it');
   const previousReview=lane.review;
   const normalized=normalizePlan(plan,run,lane);lane.plan={version:(lane.plan?.version??0)+1,...normalized};lane.status='planned';lane.review=revise&&run.stage==='lead_review'?previousReview:null;if(lane.review)lane.review.version=lane.plan.version;lane.dispatch=null;
   run.stage = 'branch';
@@ -138,7 +139,7 @@ export function normalizePlan(plan,run,lane) {
   const scope=plan.scope===undefined?(lane.role==='lead'?[]:clone(lane.scope)):words(plan.scope,'plan scope');for(const s of scope)normalizePath(s);
   if(lane.role!=='lead'){if(!scope.length||scope.some(s=>!within(s,lane.scope)))throw new Error('Plan write scope must stay inside approved lane scope');}
   else if(!disjoint([...new Set(run.lanes.flatMap(l=>l.role==='lead'?l.scope:l.scope))]))throw new Error('Scopes must be disjoint');
-  const out={summary:plan.summary,approach,scope,questions:plan.questions,evidence:words(plan.evidence??[],'evidence',100,true),deps:words(plan.deps??[],'deps',100,true),tests:words(plan.tests??[],'tests',100,true)};
+  const out={summary:plan.summary,approach,scope,questions:plan.questions,evidence:words(plan.evidence??[],'evidence',500,true),deps:words(plan.deps??[],'deps',100,true),tests:words(plan.tests??[],'tests',500,true)};
   if(lane.role==='lead'){
     const check={...plan};
     if(check.contributions!==undefined)out.contributions=words(check.contributions,'contributions',24);
@@ -167,12 +168,11 @@ export function acceptReview(run,{laneId,review,expected}) {
   const version=lane.plan?.version;
   const reviewing=(run.stage==='lead_review'||run.stage==='branch')&&lane&&(lane.role!=='lead'||lane.plan?.contributions?.length);
   if(!reviewing||!lane?.plan||!Number.isInteger(review.version)||review.version!==version)throw new Error('Review must target current lane plan version');
-  lane.review={version,outcome:review.outcome,actor:word(review.actor,'reviewer',240),findings:words(review.findings??[],'findings',80,true),checks:words(review.checks??[],'checks',80,true),at:now()};
+  lane.review={version,outcome:review.outcome,actor:word(review.actor,'reviewer',240),source:review.source==='spawned'?'spawned':'authored',findings:words(review.findings??[],'findings',2000,true),checks:words(review.checks??[],'checks',2000,true),at:now()};
   if(review.mode==='advisory')return run;
   if(review.outcome==='changes'){for(const l of run.lanes)l.status='changes-requested';run.stage='branch';run.planVersion=0;run.approval=null;return run;}
   if(review.outcome!=='pass')throw new Error('Reviewer verdict must be pass, changes or advisory');
   if(review.actor===lane.assign?.label)throw new Error('Reviewer cannot be the same live identity as implementer');
-  const acceptedChanges=review.outcome==='changes'&&Boolean(review.actor);
   const required=run.lanes.filter(l=>l.role!=='lead');
   const integrated=run.lanes.find(l=>l.role==='lead');
   const reviewed=l=>l.review?.outcome==='pass'&&l.review?.version===l.plan?.version&&Boolean(l.review?.actor);
@@ -184,7 +184,7 @@ export function acceptReview(run,{laneId,review,expected}) {
     run.stage='human_plan';
   }else{
     run.approval=null;
-    run.stage=acceptedChanges?'lead_review':ready?'branch':'lead_review';
+    run.stage=ready?'branch':'lead_review';
   }
   return run;
 }
@@ -200,11 +200,11 @@ export function rejection(run,{expected,reason}) {
   if(run.lanes.length){for(const l of run.lanes)l.status='changes-requested';run.approval=null;run.stage='branch';return run;}
   run.stage='align';run.approval=null;return run;
 }
-export function approvePlan(run,{expected,actor,directive,reason}) {
+export function approvePlan(run,{expected,actor,directive,reason,messageSeq}) {
   bump(run,expected);if(run.stage!=='human_plan'||!run.approval)throw new Error('A reviewed, digest-bound plan must be awaiting approval');
   if(actor!=='human'||directive!==`${run.approval.version}:${run.approval.digest}`)throw new Error('Human must send the exact displayed plan version and digest in a new message');word(reason,'reason',2000);
   if(digest(run.lanes.map(l=>({id:l.id,scope:l.scope,plan:l.plan,review:l.review})))!==run.approval.digest||digest(run.brief)!==run.approval.brief)throw new Error('Plan or brief changed after review');
-  run.approvalHistory.push({kind:'plan',digest:run.approval.digest,version:run.approval.version,at:now(),actor:'human',reason});
+  run.approvalHistory.push({kind:'plan',digest:run.approval.digest,version:run.approval.version,at:now(),actor:'human',reason,...(Number.isInteger(messageSeq)?{messageSeq}:{})});
   if(run.deferred){run.deferred.status='replanned';run.incidents=run.incidents.filter(i=>i.id!==run.deferred.id);run.deferred=null;}
   run.stage='execute';
   return run;
@@ -249,10 +249,10 @@ export function deliver(run,{expected,artifact,changed,tests,evidence,unresolved
   run.approvalHistory.push({kind:'deliver',digest:digest(run.delivery),at:now(),actor:'main'});run.stage='deliver';return run;
 }
 export function deliveryDigest(run){return digest(run.delivery);}
-export function confirmDelivery(run,{expected,actor,directive,reason,outcome}) {
+export function confirmDelivery(run,{expected,actor,directive,reason,outcome,messageSeq}) {
   bump(run,expected);if(run.stage!=='deliver'||actor!=='human'||!['accept','return'].includes(outcome))throw new Error('Human delivery confirmation needed');
   if(directive!==deliveryDigest(run))throw new Error('Delivery changed; new human digest required');word(reason,'reason',2000);
-  run.delivery.approved=outcome==='accept';run.delivery.reason=reason;run.approvalHistory.push({kind:'delivery',digest:deliveryDigest(run),at:now(),actor:'human',outcome,reason});
+  run.delivery.approved=outcome==='accept';run.delivery.reason=reason;run.approvalHistory.push({kind:'delivery',digest:deliveryDigest(run),at:now(),actor:'human',outcome,reason,...(Number.isInteger(messageSeq)?{messageSeq}:{})});
   if(outcome==='accept')run.stage='retrospective';else {run.stage='execute';for(const l of run.lanes)if(l.role!=='lead')l.status='returned';}
   return run;
 }

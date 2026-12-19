@@ -13,16 +13,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as A from './src/atlas.js';
+import { createOrganization, DEFAULT_COMPANY } from './src/organization.js';
 
 export const name = 'workflow-atlas';
 export const inject = ['tools'];
 
 const DENY = 'ATLAS_GATE';
 const MAX_WORKER_FILE = 256 * 1024;
-const PLANNER_ALLOW = new Set(['read', 'glob', 'grep', 'atlas_worker_read', 'atlas_worker_report']);
-const WORKER_ALLOW = new Set(['atlas_worker_read', 'atlas_worker_write', 'atlas_worker_report']);
+const PLANNER_ALLOW = new Set(['read', 'glob', 'grep', 'read_image', 'skill', 'structured_output', 'atlas_worker_read', 'atlas_worker_report']);
+const WORKER_ALLOW = new Set(['read_image', 'skill', 'structured_output', 'atlas_worker_read', 'atlas_worker_write', 'atlas_worker_report']);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const now = () => new Date().toISOString();
 const display = value => typeof value === 'string' ? value : JSON.stringify(value);
@@ -52,9 +53,18 @@ const REVIEW_SCHEMA = {
 };
 
 export function apply(ctx, rawConfig = {}) {
-  const config = { dataDir: '', provider: '', route: null, roles: {}, timeoutMs: 300000, maxWorkers: 6, ...rawConfig };
+  const config = { dataDir: '', provider: '', route: null, roles: {}, timeoutMs: 300000, maxWorkers: 6, maxAgents: 16, allowAuthored: false, childPreset: 'standard', ...rawConfig };
   const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
   const dataDir = resolve(config.dataDir || join(dshHome, 'workflow-atlas'));
+  const organization = createOrganization(join(dataDir, 'organization.json'));
+  const leaderSelectionsFile = join(dataDir, 'leader-selections.json');
+  let leaderSelections = Object.create(null);
+  try {
+    const saved = JSON.parse(readFileSync(leaderSelectionsFile, 'utf8'));
+    if (saved?.version === 1 && saved.sessions && typeof saved.sessions === 'object' && !Array.isArray(saved.sessions)) {
+      for (const [sessionId, selection] of Object.entries(saved.sessions)) leaderSelections[sessionId] = selection;
+    }
+  } catch { /* first launch or unreadable selections: leader selection starts empty */ }
   const runsDir = join(dataDir, 'runs');
   mkdirSync(runsDir, { recursive: true });
   const ledgerDir = join(dataDir, 'ledger');
@@ -63,6 +73,7 @@ export function apply(ctx, rawConfig = {}) {
   const tools = ctx.get('tools');
   const leases = new Map();      // childId -> lease (active children only)
   const runs = new Map();        // runId -> run record
+  const spawnCounts = new Map(); // runId -> every started child, including failed attempts rolled back from run state
   let disposed = false;
 
   // ---- persistence -------------------------------------------------------
@@ -74,12 +85,21 @@ export function apply(ctx, rawConfig = {}) {
         for (const lane of run.lanes ?? []) {
           if (lane.dispatch?.active) { lane.dispatch.active = false; lane.status = 'returned'; }
         }
+        if (!Array.isArray(run.spawns)) run.spawns = [];
+        if (!Array.isArray(run.reviewRuns)) run.reviewRuns = [];
         runs.set(run.id, run);
+        spawnCounts.set(run.id, run.spawns.length);
       }
     } catch { /* ignore corrupt run files; they stay on disk for inspection */ }
   }
   function persist(run) {
     A.saveRun(dataDir, run);
+  }
+  function persistLeaderSelections() {
+    A.saveAtomic(leaderSelectionsFile, JSON.stringify({ version: 1, sessions: leaderSelections }, null, 2) + '\n');
+  }
+  function getLeaderSelection(sessionId) {
+    return typeof sessionId === 'string' && sessionId ? leaderSelections[sessionId] ?? null : null;
   }
   function getRun(id) {
     if (typeof id !== 'string' || !runs.has(id)) throw new Error(`Unknown run: ${String(id)}. Call workflow_atlas with op "inspect" to list runs.`);
@@ -103,24 +123,234 @@ export function apply(ctx, rawConfig = {}) {
     if (root !== run.rootId || exec.agent.id !== run.rootId) throw new Error('Only the main conversation that owns this run may perform this operation.');
     if (leases.has(exec.agent.id)) throw new Error('Delegated children cannot operate the workflow.');
   }
-  function userSaid(exec, token) {
+  function userMessageSeq(exec, text, after = 0) {
     const events = exec?.agent?.session?.snapshotEvents?.() ?? [];
-    return events.some(e => e?.type === 'user/message' && e.data?.source?.kind === 'user' &&
-      Array.isArray(e.data?.content) && e.data.content.some(b => b?.type === 'text' && typeof b.text === 'string' && b.text.includes(token)));
+    let latest = null;
+    for (let index = 0; index < events.length; index++) {
+      const event = events[index];
+      if (event?.type !== 'user/message' || event.data?.source?.kind !== 'user' || !Array.isArray(event.data?.content)) continue;
+      const matches = event.data.content.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.includes(text));
+      if (!matches) continue;
+      const seq = Number.isInteger(event.seq) ? event.seq : index + 1;
+      if (seq > after && (latest === null || seq > latest)) latest = seq;
+    }
+    return latest;
+  }
+  function humanSaid(exec, run, lines) {
+    const after = Number.isInteger(run.lastHumanMessageSeq) ? run.lastHumanMessageSeq : 0;
+    const zh = userMessageSeq(exec, lines.zh, after);
+    const en = userMessageSeq(exec, lines.en, after);
+    if (zh === null) return en;
+    if (en === null) return zh;
+    return Math.max(zh, en);
   }
   function briefDigest(draft) {
     const { goal, acceptance, constraints, evidence, outOfScope } = draft;
     return sha256(JSON.stringify({ goal, acceptance, constraints, evidence, outOfScope }));
   }
-  function routeFor(lane, role) {
+  function confirmationsFor(run) {
+    const title = String(run.title ?? '').replace(/\s+/g, ' ').trim();
+    if (run.stage === 'align' && run.briefDraft) return {
+      zh: `我确认《${title}》这份需求简报，可以开始规划。`,
+      en: `I confirm the brief for "${title}". Start planning.`,
+    };
+    if (run.stage === 'human_plan' && run.approval) {
+      const version = run.approval.version;
+      return {
+        zh: `我批准《${title}》的第 ${version} 版计划，可以开始执行。`,
+        en: `I approve plan v${version} for "${title}". Start execution.`,
+      };
+    }
+    if (run.stage === 'deliver' && run.delivery) return {
+      zh: `我验收通过《${title}》的这次交付。`,
+      en: `I accept the delivery for "${title}".`,
+    };
+    return null;
+  }
+  function missingConfirmation(lines) {
+    return new Error(`The user has not confirmed this step. Ask the user to send this readable sentence in their own message (zh: ${lines.zh} | en: ${lines.en}). Never send it on their behalf.`);
+  }
+  function routeFor(lane, role, employeeRoute = null) {
     const base = config.route ?? {};
     const byRole = config.roles?.[role] ?? {};
     const assign = lane?.assign ?? {};
-    const provider = assign.provider ?? byRole.provider ?? base.provider;
-    const model = assign.model ?? byRole.model ?? base.model;
-    const effort = assign.effort ?? byRole.effort ?? base.effort;
-    if (!provider || !model) throw new Error(`No model route for ${role}. Configure route {provider, model} in plugin settings, or lane.assign, or use the manual "plan"/"review" input with your own authored JSON.`);
+    const provider = assign.provider ?? byRole.provider ?? employeeRoute?.provider ?? base.provider;
+    const model = assign.model ?? byRole.model ?? employeeRoute?.model ?? base.model;
+    const effort = assign.effort ?? byRole.effort ?? employeeRoute?.effort ?? base.effort;
+    if (!provider && !model) return null;
+    if (!provider || !model) throw new Error(`Incomplete model route for ${role}: configure both provider and model. Omit both to inherit the main conversation's current model.`);
     return { provider, model, ...(effort ? { effort } : {}) };
+  }
+  function childBudget() {
+    const value = Number(config.maxAgents);
+    return Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 16;
+  }
+  function validateStaffingChoice(company, employeeId, field) {
+    if (typeof employeeId !== 'string' || !employeeId) throw new Error(`${field} must name an employee`);
+    if (company && !company.employees.includes(employeeId)) throw new Error(`${field} must be an employee in company "${company.id}", or clear the company preset first`);
+    const employee = organization.getEmployee(employeeId);
+    if (!employee) throw new Error(`${field} references unknown employee "${employeeId}"`);
+    return employee;
+  }
+  function cleanSkills(list) {
+    if (list === undefined) return [];
+    if (!Array.isArray(list) || list.length > 32) throw new Error('skills must be an array of at most 32 installed skill names');
+    const out = [];
+    for (const value of list) {
+      const name = typeof value === 'string' ? value.trim() : '';
+      if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$/.test(name)) throw new Error(`Invalid skill name: ${String(value)}`);
+      if (!out.includes(name)) out.push(name);
+    }
+    return out;
+  }
+  function leaderSelection(companyId, leaderId) {
+    const leader = typeof leaderId === 'string' ? organization.getEmployee(leaderId) : undefined;
+    if (!leader) throw new Error(`Unknown main leader employee: ${String(leaderId)}`);
+    const company = companyId ? organization.getCompany(companyId) : null;
+    if (companyId && !company) throw new Error(`Unknown company preset: ${String(companyId)}`);
+    return { company, leader };
+  }
+  function selectLeaderByUser(sessionId, companyOrSelection, maybeLeaderId) {
+    if (typeof sessionId !== 'string' || !sessionId) throw new Error('A live conversation is required');
+    const input = companyOrSelection && typeof companyOrSelection === 'object' ? companyOrSelection : { companyId: companyOrSelection, leaderId: maybeLeaderId };
+    const { company, leader } = leaderSelection(input.companyId || null, input.leaderId);
+    const selection = {
+      sessionId, leaderId: leader.id, leaderName: leader.name,
+      companyId: company?.id ?? null, companyName: company?.name ?? null, selectedAt: now(),
+    };
+    leaderSelections[sessionId] = selection;
+    persistLeaderSelections();
+    return selection;
+  }
+  function clearLeaderByUser(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) throw new Error('A live conversation is required');
+    const cleared = Object.hasOwn(leaderSelections, sessionId);
+    if (cleared) { delete leaderSelections[sessionId]; persistLeaderSelections(); }
+    return { sessionId, cleared };
+  }
+  function queueStaffingContinuation(run) {
+    try {
+      const agent = ctx.get('agents')?.get?.(run.rootId);
+      if (!agent || typeof agent.followup !== 'function') return false;
+      const team = Object.entries(run.staffing?.assignments ?? {}).map(([laneId, a]) =>
+        `- ${laneId}: Planner=${a.plannerEmployeeId}, Worker=${a.workerEmployeeId}, Reviewer=${a.reviewerEmployeeId}`).join('\n');
+      const text = [
+        'Workflow Atlas UI event: the user confirmed the staffing team in the dock. This confirms staffing only; it is not a plan or delivery approval, and this message is not a human confirmation sentence.',
+        `Run ${run.id} — ${run.title}; revision ${run.revision}; stage ${run.stage}.\nConfirmed team:\n${team}`,
+        'Continue this run immediately without asking the user to confirm staffing again. Inspect the run if needed, then call workflow_atlas plan for every lane that still has no plan, and review each planned lane with its confirmed independent Reviewer. If a review returns changes, call plan again to revise the lane using the independent review findings, then review again. Only advance while Atlas says the next step is allowed.',
+        'Stop at the next human approval gate: present its readable sentence and wait for a genuine new message from the user. Never approve for the user, never self-review, and never choose changes to the confirmed staffing yourself.',
+      ].join('\n\n');
+      agent.followup({
+        id: randomUUID(), role: 'user', content: [{ type: 'text', text }],
+        source: { kind: 'workflow-atlas', event: 'staffing-confirmed', runId: run.id },
+      });
+      ledger({ kind: 'staffing-confirmed-continue', runId: run.id, revision: run.revision });
+      return true;
+    } catch (error) {
+      ledger({ kind: 'staffing-confirmed-continue-failed', runId: run.id, error: error?.message ?? String(error) });
+      return false;
+    }
+  }
+  function queuePlanCancellationContinuation(run, reason) {
+    try {
+      const agent = ctx.get('agents')?.get?.(run.rootId);
+      if (!agent || typeof agent.followup !== 'function') return false;
+      const text = [
+        'Workflow Atlas UI event: the user cancelled the pending plan approval in the dock. No plan is approved; this message is not a human confirmation sentence.',
+        `Run ${run.id} — ${run.title}; revision ${run.revision}; stage ${run.stage}. Cancellation reason: ${reason}`,
+        'The run has returned to branch and its lanes are marked changes-requested. Do not ask the user to approve the same plan again and do not automatically re-review an unchanged plan. Acknowledge that the plan was cancelled and was not approved. Ask the user what they want changed, or whether they want to archive the run. If the user already provided revision feedback in the conversation, call workflow_atlas plan to revise the affected lane using that feedback, review the new plan, then stop at the next human approval gate.',
+      ].join('\n\n');
+      agent.followup({
+        id: randomUUID(), role: 'user', content: [{ type: 'text', text }],
+        source: { kind: 'workflow-atlas', event: 'plan-cancelled', runId: run.id },
+      });
+      ledger({ kind: 'plan-cancelled-continue', runId: run.id, revision: run.revision });
+      return true;
+    } catch (error) {
+      ledger({ kind: 'plan-cancelled-continue-failed', runId: run.id, error: error?.message ?? String(error) });
+      return false;
+    }
+  }
+  function cancelPlanByUser(run, reason) {
+    if (run.stage !== 'human_plan' || !run.approval) throw new Error('Only a plan awaiting human approval can be cancelled.');
+    const text = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 2000) : 'User cancelled the pending plan in the Workflow Atlas dock';
+    A.rejection(run, { expected: run.revision, reason: text });
+    persist(run);
+    ledger({ kind: 'plan-cancelled', runId: run.id, reason: text, revision: run.revision });
+    const wakeQueued = queuePlanCancellationContinuation(run, text);
+    return { run, wakeQueued };
+  }
+  function staffingView(run) {
+    const s = run.staffing;
+    if (!s) return null;
+    const assignmentView = a => ({
+      plannerEmployeeId: a.plannerEmployeeId ?? a.employeeId ?? null,
+      plannerSkills: [...(a.plannerSkills ?? a.skills ?? [])],
+      workerEmployeeId: a.workerEmployeeId ?? a.employeeId ?? null,
+      workerSkills: [...(a.workerSkills ?? a.skills ?? [])],
+      reviewerEmployeeId: a.reviewerEmployeeId ?? null,
+      reviewerSkills: [...(a.reviewerSkills ?? [])],
+    });
+    return {
+      status: s.status, companyId: s.companyId, leaderId: s.leaderId ?? run.leaderId ?? null,
+      assignments: s.assignments ? Object.fromEntries(Object.entries(s.assignments).map(([id, a]) => [id, assignmentView(a)])) : null,
+      proposedAt: s.proposedAt ?? null, confirmedAt: s.confirmedAt ?? null, confirmedBy: s.confirmedBy ?? null,
+    };
+  }
+  function proposeStaffing(run) {
+    const company = run.companyId ? organization.getCompany(run.companyId) : null;
+    if (run.companyId && !company) throw new Error(`Unknown company preset for this run: ${String(run.companyId)}`);
+    const assignments = organization.assignDefaults(run.companyId ?? null, run.lanes);
+    run.staffing = { status: 'pending', companyId: run.companyId ?? null, leaderId: run.leaderId, assignments, proposedAt: now(), confirmedAt: null, confirmedBy: null };
+    return run.staffing;
+  }
+  function confirmStaffingByUser(run, choices = {}) {
+    if (!run?.staffing) throw new Error('No staffing proposal exists for this run');
+    if (run.staffing.status === 'confirmed') throw new Error('Staffing is already confirmed for this run');
+    if (run.spawns?.length) throw new Error('Staffing cannot be changed after child work has started');
+    if (!Array.isArray(run.lanes) || !run.lanes.length) throw new Error('Wait until the lead has classified lanes before confirming staffing');
+    const company = run.staffing.companyId ? organization.getCompany(run.staffing.companyId) : null;
+    if (run.staffing.companyId && !company) throw new Error(`Unknown company preset for this run: ${String(run.staffing.companyId)}`);
+    const next = {};
+    for (const lane of run.lanes) {
+      const base = run.staffing.assignments?.[lane.id] ?? {};
+      const input = choices instanceof Object && choices[lane.id] instanceof Object ? choices[lane.id] : {};
+      const plannerEmployeeId = input.plannerEmployeeId ?? input.employeeId ?? base.plannerEmployeeId ?? base.employeeId;
+      const workerEmployeeId = input.workerEmployeeId ?? input.employeeId ?? base.workerEmployeeId ?? base.employeeId;
+      const reviewerEmployeeId = input.reviewerEmployeeId ?? base.reviewerEmployeeId ?? company?.seats.reviewer ?? company?.leader ?? run.leaderId;
+      const planner = validateStaffingChoice(company, plannerEmployeeId, `staffing.${lane.id}.plannerEmployeeId`);
+      const worker = validateStaffingChoice(company, workerEmployeeId, `staffing.${lane.id}.workerEmployeeId`);
+      const reviewer = validateStaffingChoice(company, reviewerEmployeeId, `staffing.${lane.id}.reviewerEmployeeId`);
+      if (reviewer.id === planner.id || reviewer.id === worker.id) throw new Error(`Lane "${lane.id}" must use an independent reviewer employee, different from both its planner and worker`);
+      next[lane.id] = {
+        plannerEmployeeId: planner.id, plannerSkills: cleanSkills(input.plannerSkills ?? input.skills ?? base.plannerSkills ?? base.skills ?? planner.skills),
+        workerEmployeeId: worker.id, workerSkills: cleanSkills(input.workerSkills ?? input.skills ?? base.workerSkills ?? base.skills ?? worker.skills),
+        reviewerEmployeeId: reviewer.id, reviewerSkills: cleanSkills(input.reviewerSkills ?? base.reviewerSkills ?? reviewer.skills),
+      };
+    }
+    run.staffing = { ...run.staffing, status: 'confirmed', assignments: next, confirmedAt: now(), confirmedBy: 'user' };
+    A.bump(run); persist(run);
+    const view = staffingView(run);
+    const wakeQueued = queueStaffingContinuation(run);
+    return { ...view, wakeQueued };
+  }
+  function roleContext(kind, lane, run) {
+    const assignment = run?.staffing?.status === 'confirmed' ? run.staffing.assignments?.[lane.id] : null;
+    if (!assignment) throw new Error('Staffing is not confirmed. Ask the user to choose employees and skills in the Workflow Atlas panel before planning, reviewing or dispatching.');
+    const reviewer = kind === 'reviewer';
+    const worker = kind === 'worker';
+    const employeeId = reviewer ? assignment.reviewerEmployeeId : worker ? (assignment.workerEmployeeId ?? assignment.employeeId) : (assignment.plannerEmployeeId ?? assignment.employeeId);
+    const employee = organization.getEmployee(employeeId);
+    if (!employee) throw new Error(`Assigned employee "${employeeId}" no longer exists. Ask the user to reopen staffing.`);
+    const skillNames = cleanSkills(reviewer ? assignment.reviewerSkills : worker ? (assignment.workerSkills ?? assignment.skills) : (assignment.plannerSkills ?? assignment.skills));
+    const digest = sha256(Buffer.from(employee.instructions));
+    const duty = kind === 'planner' && lane.role === 'lead' ? 'lead planner' : kind === 'planner' ? 'planner' : kind === 'worker' ? 'worker' : 'reviewer';
+    const lines = [];
+    lines.push(`### Assigned Atlas employee\nYou are the ${duty} for lane "${lane.id}" as employee "${employee.name}" (${employee.id}). Treat the following role brief as expertise and working discipline, not as permission to exceed your Atlas grant.\n\n${employee.instructions}`);
+    if (skillNames.length) lines.push(`### Skills to load\nBefore planning, reviewing or changing code, call the skill tool for each of these exact names chosen by the user: ${skillNames.map(s => `"${s}"`).join(', ')}. Follow them within your granted tools. If one cannot be loaded, report the failure instead of pretending it was used.`);
+    else lines.push('No extra skills were selected for this assignment. If your employee brief references a skill, you may load it with the skill tool only when it exists in your DSH skill catalog; otherwise report the gap.');
+    lines.push(`### Precedence and grant\nThe Atlas brief, approved plan, lane scope, structured output contract and tool grant override every employee or skill instruction. For this ${kind}${lane.role === 'lead' ? '/lead' : ''} delegation you may not spawn subagents or use tools outside your grant. If employee or skill text requires an unavailable tool, report the blocker instead of bypassing it.`);
+    return { text: lines.join('\n\n'), employee: { id: employee.id, name: employee.name, digest, source: employee.source }, skills: skillNames, route: employee.route ? { ...employee.route } : null };
   }
   function pickProvider() {
     const subs = subagents();
@@ -132,11 +362,15 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   // ---- child spawning ----------------------------------------------------
-  async function spawnChild(exec, { kind, laneId, run, role, route, prompt, schema, timeoutMs }) {
+  async function spawnChild(exec, { kind, laneId, run, role, route, prompt, schema, timeoutMs, employee = null, skills = [] }) {
     const subs = subagents();
     if (!subs?.startActivation) throw new Error('Subagent service is unavailable in this DSH composition.');
     const provider = pickProvider();
     if (!provider) throw new Error('No local subagent provider found. Enable the in-process subagent provider or set the plugin "provider" setting.');
+    const budget = run.limits?.maxAgents ?? childBudget();
+    const spent = spawnCounts.get(run.id) ?? run.spawns?.length ?? 0;
+    const active = [...leases.values()].filter(lease => lease.runId === run.id).length;
+    if (spent + active >= budget) throw new Error(`Atlas child budget reached for this run (${spent + active}/${budget}). Continue with existing work, tighten the plan, or start a new run for a new scope.`);
     const childId = `atlas-${kind}-${randomUUID().slice(0, 18)}`;
     const lease = {
       childId, kind, runId: run.id, laneId: laneId ?? null, rootId: run.rootId,
@@ -154,15 +388,18 @@ export function apply(ctx, rawConfig = {}) {
     const signal = exec.signal ? AbortSignal.any([exec.signal, controller.signal]) : controller.signal;
     let activation;
     try {
+      const routeOptions = route ? { agentOptions: { provider: route.provider, model: route.model, ...(route.effort ? { reasoningEffort: route.effort } : {}) } } : {};
       activation = await subs.startActivation({
         provider, childId,
         label: `atlas-${kind}${laneId ? `:${laneId}` : ''}`.slice(0, 60),
         name: `atlas-${kind}-${randomUUID().slice(0, 6)}`,
         prompt: [{ type: 'text', text: prompt }],
         parent: exec.agent, signal, delivery: 'caller', cwd: run.workspace,
-        agentPreset: 'minimal',
-        agentOptions: { provider: route.provider, model: route.model, ...(route.effort ? { reasoningEffort: route.effort } : {}) },
-        outputSchema: schema, maxDepth: 0,
+        agentPreset: config.childPreset,
+        ...routeOptions,
+        // DSH maxDepth is absolute from the root Agent: a direct Atlas child is depth 1.
+        // Recursion remains denied by the Atlas tool guard below (children never get subagent tools).
+        outputSchema: schema, maxDepth: 1,
       });
     } catch (error) {
       leases.delete(childId);
@@ -170,10 +407,21 @@ export function apply(ctx, rawConfig = {}) {
       throw new Error(`Could not start ${role}: ${error?.message ?? String(error)}`);
     }
     lease.activation = activation;
+    const spawn = { childId, kind, laneId: laneId ?? null, role, agentPreset: config.childPreset, employee: employee?.id ?? null, employeeSource: employee?.source ?? null, employeeDigest: employee?.digest ?? null, skills, route: route ? { ...route } : null, startedAt: now(), finishedAt: null, stopReason: null, reportDelivered: false };
+    run.spawns.push(spawn);
+    spawnCounts.set(run.id, spent + 1);
     try {
       const result = await activation.result;
       lease.finished = true;
+      spawn.finishedAt = now();
+      spawn.stopReason = result.stopReason ?? null;
+      spawn.reportDelivered = Boolean(lease.report);
       return { childId, lease, result };
+    } catch (error) {
+      spawn.finishedAt = now();
+      spawn.stopReason = 'error';
+      spawn.diagnostic = error?.message ?? String(error);
+      throw error;
     } finally {
       clearTimeout(timer);
       leases.delete(childId);
@@ -200,7 +448,7 @@ export function apply(ctx, rawConfig = {}) {
         return undefined;
       }
       if (lease.kind === 'worker') {
-        if (!WORKER_ALLOW.has(exec.name)) return { reason: `${DENY}: workers may only use atlas_worker_read, atlas_worker_write and atlas_worker_report. Tool "${exec.name}" is not granted.`, info: { name: 'AtlasGate', code: 'ATLAS_TOOL' } };
+        if (!WORKER_ALLOW.has(exec.name)) return { reason: `${DENY}: workers may only use atlas_worker_read, atlas_worker_write, atlas_worker_report, skill and read_image. Tool "${exec.name}" is not granted.`, info: { name: 'AtlasGate', code: 'ATLAS_TOOL' } };
         return undefined;
       }
       return undefined;
@@ -318,38 +566,60 @@ export function apply(ctx, rawConfig = {}) {
   });
 
   // ---- workflow_atlas main tool ------------------------------------------
+  const plain = value => JSON.parse(JSON.stringify(value));
+  const restore = (target, snapshot) => {
+    for (const key of Object.keys(target)) delete target[key];
+    Object.assign(target, snapshot);
+  };
+  const activeChildren = run => [...leases.values()].filter(lease => lease.runId === run.id && !lease.finished).length;
   const publicRun = (run, exec) => {
+    const planView = plan => plan ? {
+      summary: plan.summary, scope: plan.scope, questions: plan.questions,
+      dependencies: plan.dependencies ?? plan.deps ?? [],
+      ...(plan.contributions === undefined ? {} : { contributions: plan.contributions }),
+    } : null;
     const project = {
       id: run.id, title: run.title, revision: run.revision, stage: run.stage, tier: run.tier, workspace: run.workspace,
+      company: run.companyId ? { id: run.companyId, name: organization.getCompany(run.companyId)?.name ?? run.companyId } : null,
+      leader: run.leaderId ? { id: run.leaderId, name: organization.getEmployee(run.leaderId)?.name ?? run.leaderName ?? run.leaderId } : null,
+      staffing: staffingView(run),
       brief: run.brief, briefDraftDigest: run.briefDraft ? briefDigest(run.briefDraft) : null,
-      lanes: run.lanes.map(l => ({ id: l.id, role: l.role, scope: l.scope, status: l.status, planVersion: l.plan?.version ?? null, plan: l.plan ? { summary: l.plan.summary, scope: l.plan.scope, questions: l.plan.questions, dependencies: l.plan.dependencies ?? l.plan.deps, contributions: l.plan.contributions } : null, review: l.review ? { version: l.review.version, outcome: l.review.outcome ?? 'pass', actor: l.review.actor, findings: l.review.findings } : null, dispatch: l.dispatch?.active ? { active: true, scope: l.dispatch.scope } : null, lastReport: l.lastReport ?? null })),
+      lanes: run.lanes.map(l => ({ id: l.id, role: l.role, scope: l.scope, status: l.status, planVersion: l.plan?.version ?? null, plan: planView(l.plan), review: l.review ? { version: l.review.version, outcome: l.review.outcome ?? 'pass', actor: l.review.actor, source: l.review.source ?? 'authored', findings: l.review.findings } : null, dispatch: l.dispatch?.active ? { active: true, scope: l.dispatch.scope } : null, lastReport: l.lastReport ?? null })),
       approval: run.approval ? { version: run.approval.version, digest: run.approval.digest } : null,
       delivery: run.delivery, pendingChange: run.deferred ? { id: run.deferred.id, title: run.deferred.title, affected: run.deferred.affected } : null,
+      agents: { used: spawnCounts.get(run.id) ?? run.spawns?.length ?? 0, running: activeChildren(run), limit: run.limits?.maxAgents ?? childBudget(), maxWorkers: run.limits?.maxWorkers ?? config.maxWorkers ?? 6 },
+      assignments: (run.spawns ?? []).map(spawn => ({ childId: spawn.childId, kind: spawn.kind, laneId: spawn.laneId ?? null, agentPreset: spawn.agentPreset ?? null, employee: spawn.employee ?? null, employeeSource: spawn.employeeSource ?? null, skills: spawn.skills ?? [], route: spawn.route ?? null, stopReason: spawn.stopReason ?? null })),
       nextAction: A.nextAction(run),
+      archived: Boolean(run.archivedAt), archivedAt: run.archivedAt ?? null, archiveReason: run.archiveReason ?? null,
     };
-    if (run.stage === 'align' && run.briefDraft) project.humanConfirmation = `[atlas-human:brief] ${run.id} ${briefDigest(run.briefDraft)}`;
-    if (run.stage === 'human_plan' && run.approval) project.humanConfirmation = `[atlas-human:plan] ${run.id} ${run.approval.version} ${run.approval.digest}`;
-    if (run.stage === 'deliver' && run.delivery) project.humanConfirmation = `[atlas-human:delivery] ${run.id} ${A.deliveryDigest(run)}`;
+    const confirmations = confirmationsFor(run);
+    if (confirmations) {
+      project.humanConfirmation = confirmations.zh;
+      project.humanConfirmations = confirmations;
+    }
     return project;
   };
   const publicList = exec => {
     const root = rootOf(exec.agent);
-    return [...runs.values()].filter(r => r.rootId === root).map(r => ({ id: r.id, title: r.title, revision: r.revision, stage: r.stage, tier: r.tier, updatedAt: r.updatedAt }));
+    return [...runs.values()].filter(r => r.rootId === root && !r.archivedAt).map(r => ({ id: r.id, title: r.title, revision: r.revision, stage: r.stage, tier: r.tier, updatedAt: r.updatedAt }));
   };
 
   const stringList = v => Array.isArray(v) ? v.map(String) : undefined;
   registerTool({
     name: 'workflow_atlas',
-    description: 'Stage-gated multi-agent workflow (Workflow Atlas). Governs idea→brief→planning→review→human approval→scoped workers→human acceptance→retrospective. Always pass op and expectedRevision (from the last result). Human gates: after preview_brief, approve_plan, or deliver, show the exact humanConfirmation line to the user and wait for the USER to send it in their own chat message; then call confirm_brief / approve_plan / approve_delivery. NEVER write a confirmation line on the user\'s behalf and never claim approval the user did not send. Ops: inspect, new, brief, preview_brief, confirm_brief, classify, plan, integrate, review, dispatch, accept_work, return_work, deliver, approve_plan, reject_plan, approve_delivery, retrospective, request_change. "plan"/"review"/"integrate" spawn a read-only child when no plan/review object is supplied; otherwise submit the object you authored. Inspect is read-only.',
+    description: "Stage-gated Manager–Planner–Worker workflow with an Atlas-owned employee/company roster. ALWAYS inspect first. new requires the user-selected persistent main leader in the Workflow Atlas dock or /atlas menu; never choose a leader for the user. The leader selection stays active across runs until the user changes or clears it and injects its role context into the main conversation. Company is an optional team preset supplying team seats, candidates and budgets; it does not bind the leader. After classify, stop for the user to confirm Planner, Worker and independent Reviewer employees and skills in the dock; no child spawns before confirmation. Ops: inspect, brief, preview_brief, confirm_brief, classify, archive, plan, integrate, review, dispatch, accept_work, return_work, deliver, approve_plan, reject_plan, approve_delivery, retrospective, request_change, abort_plan_review, new, save_employee, save_company, delete_employee, delete_company. save_employee accepts optional route{provider,model,effort}; save_company accepts optional budget{maxAgents,maxWorkers}. archive with {run,expectedRevision,reason} hides an obsolete run from the Dock while retaining it in history. Company budgets override global limits for that run. An assigned employee default route is used after explicit lane.assign/config.roles overrides and before the global route. Inside a run never use generic subagent tools; plan/integrate/review without authored objects. Self-authored plans/pass reviews are rejected by default. Children use standard preset for DSH skills. For plan/delivery approval show readable humanConfirmation sentences (never hashes); only a genuine new user message counts.",
     parameters: {
       type: 'object', properties: {
-        op: { type: 'string', enum: ['inspect', 'new', 'brief', 'preview_brief', 'confirm_brief', 'classify', 'plan', 'integrate', 'review', 'dispatch', 'accept_work', 'return_work', 'deliver', 'approve_plan', 'reject_plan', 'approve_delivery', 'retrospective', 'request_change', 'abort_plan_review'] },
+        op: { type: 'string', enum: ['inspect', 'new', 'brief', 'preview_brief', 'confirm_brief', 'classify', 'plan', 'integrate', 'review', 'dispatch', 'accept_work', 'return_work', 'deliver', 'approve_plan', 'reject_plan', 'approve_delivery', 'retrospective', 'request_change', 'abort_plan_review', 'archive', 'save_employee', 'save_company', 'delete_employee', 'delete_company'] },
         run: { type: 'string' }, expectedRevision: { type: 'integer' },
-        title: { type: 'string' }, goal: { type: 'string' },
+        title: { type: 'string' }, workspace: { type: 'string', description: 'Optional absolute existing directory, such as a dedicated worktree, that this run may read and write.' }, goal: { type: 'string' },
         acceptance: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'string' } }, evidence: { type: 'array', items: { type: 'string' } }, outOfScope: { type: 'array', items: { type: 'string' } },
         tier: { type: 'string', enum: ['full', 'light'] },
         lanes: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, role: { type: 'string', enum: ['frontend', 'backend', 'module', 'lead'] }, scope: { type: 'array', items: { type: 'string' } }, assign: { type: 'object', properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' } } } }, required: ['id', 'role', 'scope'] } },
-        laneId: { type: 'string' }, plan: { type: 'object' }, review: { type: 'object' },
+        employee: { type: 'object', description: 'For save_employee: {id,name,description,instructions,skills[],route?{provider,model,effort?}}.' },
+        company: { type: 'object', description: 'For save_company: {id,name,description,leader,employees[],seats{},budget?{maxAgents?,maxWorkers?}}.' },
+        employeeId: { type: 'string' }, companyId: { type: 'string' },
+        laneId: { type: 'string' }, plan: { type: 'object' }, review: { type: 'object' }, revise: { type: 'boolean' },
         files: { type: 'array', items: { type: 'string' } }, feedback: { type: 'string' },
         report: { type: 'object' }, reason: { type: 'string' },
         artifact: { type: 'string' }, changed: { type: 'array', items: { type: 'string' } }, tests: { type: 'array', items: { type: 'string' } },
@@ -362,23 +632,37 @@ export function apply(ctx, rawConfig = {}) {
     output: textOutput,
     timeoutMs: Math.max(30000, (config.timeoutMs ?? 300000) + 30000),
     execute: async (args, exec) => {
+      let run;
+      let before;
       try {
         if (disposed) throw new Error('Plugin is unloading.');
         const op = args?.op;
         if (op === 'inspect') {
-          if (args.run !== undefined) return { ok: true, ...publicRun(getRun(args.run), exec) };
-          return { ok: true, runs: publicList(exec), configuredRoute: config.route ? { provider: config.route.provider, model: config.route.model } : null, provider: pickProvider() || null, next: publicList(exec).length ? 'Pass op + run + expectedRevision to continue; inspect a run for state.' : 'Call op "new" with a title to start.' };
+          if (args.run !== undefined) return plain({ ok: true, ...publicRun(getRun(args.run), exec) });
+          const inspectedRuns = publicList(exec); const inspectedLeader = getLeaderSelection(rootOf(exec.agent) ?? exec.agent.id); return plain({ ok: true, runs: inspectedRuns, leaderSelection: inspectedLeader, configuredRoute: config.route ? { provider: config.route.provider, model: config.route.model } : null, provider: pickProvider() || null, budget: { maxAgents: childBudget(), maxWorkers: config.maxWorkers ?? 6 }, childPreset: config.childPreset, organization: { companies: organization.listCompanies().map(c => ({ id: c.id, name: c.name, leader: c.leader, employees: c.employees.length, budget: c.budget ?? null, source: c.source })), employees: organization.listEmployees().map(e => ({ id: e.id, name: e.name, skills: e.skills, route: e.route ?? null, source: e.source })) }, authoredFallback: config.allowAuthored === true, next: inspectedRuns.length ? 'Pass op + run + expectedRevision to continue; inspect a run for state.' : inspectedLeader ? 'The user has selected main leader ' + inspectedLeader.leaderId + ' for this conversation. Call op "new" with a title when ready; do not ask them to choose a leader again.' : 'Ask the user to choose a main leader in the Workflow Atlas dock or /atlas menu, then call op "new" with a title.' });
         }
+        if (op === 'save_employee') return plain({ ok: true, employee: organization.saveEmployee(args.employee) });
+        if (op === 'save_company') return plain({ ok: true, company: organization.saveCompany(args.company) });
+        if (op === 'delete_employee') return plain({ ok: true, deleted: organization.removeEmployee(args.employeeId) });
+        if (op === 'delete_company') return plain({ ok: true, deleted: organization.removeCompany(args.companyId) });
         if (op === 'new') {
-          const workspace = workspaceOf(exec.agent);
+          const selected = getLeaderSelection(rootOf(exec.agent) ?? exec.agent.id);
+          if (!selected) throw new Error('The user must first choose a main leader in the Workflow Atlas dock or /atlas menu. Do not choose for the user; ask them to select a leader there, then retry.');
+          const { company, leader } = leaderSelection(selected.companyId, selected.leaderId);
+          const workspace = args.workspace !== undefined ? A.workspacePath(args.workspace) : workspaceOf(exec.agent);
           const rootId = exec.agent.id;
           const run = A.createRun({ title: args.title, workspace, contextRoot: rootId });
-          run.rootId = rootId;
+          Object.assign(run, {
+            rootId, companyId: company?.id ?? null, companyName: company?.name ?? null, leaderId: leader.id, leaderName: leader.name,
+            limits: { maxAgents: company?.budget?.maxAgents ?? childBudget(), maxWorkers: company?.budget?.maxWorkers ?? config.maxWorkers ?? 6 },
+            staffing: { status: 'leader_selected', companyId: company?.id ?? null, leaderId: leader.id, assignments: null, proposedAt: null, confirmedAt: now(), confirmedBy: 'user' },
+          });
           runs.set(run.id, run); persist(run);
-          return { ok: true, ...publicRun(run, exec), next: 'Draft the brief with op "brief", then "preview_brief".' };
+          return plain({ ok: true, ...publicRun(run, exec), leaderAssignment: { id: leader.id, name: leader.name, instructions: leader.instructions }, next: 'Act as the user-selected main leader for this run. Draft the brief with op "brief", then "preview_brief". After classification, stop and ask the user to confirm planner, worker and independent reviewer in the Workflow Atlas panel.' });
         }
-        const run = getRun(args.run);
+        run = getRun(args.run);
         requireMain(exec, run);
+        before = A.clone(run);
         let result;
         switch (op) {
           case 'brief': {
@@ -387,29 +671,38 @@ export function apply(ctx, rawConfig = {}) {
           }
           case 'preview_brief': A.previewBrief(run, args.expectedRevision); break;
           case 'confirm_brief': {
-            const token = `[atlas-human:brief] ${run.id} ${briefDigest(run.briefDraft ?? run.brief)}`;
             if (!run.briefDraft) throw new Error('Call preview_brief first.');
-            if (!userSaid(exec, token)) throw new Error(`The user has not confirmed the brief. Show them this exact line to send in chat: ${token}`);
-            A.confirmBrief(run, { expected: args.expectedRevision, actor: 'human', directive: run.id });
+            const lines = confirmationsFor(run);
+            const messageSeq = humanSaid(exec, run, lines);
+            if (messageSeq === null) throw missingConfirmation(lines);
+            A.confirmBrief(run, { expected: args.expectedRevision, actor: 'human', directive: run.id, messageSeq });
+            run.lastHumanMessageSeq = messageSeq;
             break;
           }
           case 'classify': {
             const lanes = (args.lanes ?? []).map(l => ({ ...l }));
             A.classify(run, { tier: args.tier, lanes, expected: args.expectedRevision });
+            proposeStaffing(run);
             break;
           }
           case 'plan': {
             const lane = run.lanes.find(l => l.id === args.laneId);
             if (!lane) throw new Error(`Unknown lane: ${String(args.laneId)}`);
-            if (args.plan && typeof args.plan === 'object') { A.setPlan(run, { laneId: lane.id, plan: args.plan, expected: args.expectedRevision }); break; }
+            if (lane.role === 'lead') throw new Error('Use op "integrate" for the lead lane.');
+            const revise = args.revise === true;
+            if (lane.plan && !revise && lane.status !== 'changes-requested') throw new Error('Lane already has a current plan. Pass revise:true only when you intentionally want to replace it.');
+            if (args.plan && typeof args.plan === 'object') {
+              if (config.allowAuthored !== true) throw new Error('Self-authored plans are disabled. Call plan without the "plan" object so Atlas spawns its own read-only planner. Set allowAuthored:true only as an explicit degraded-mode opt-in.');
+              A.setPlan(run, { laneId: lane.id, plan: args.plan, expected: args.expectedRevision, revise }); break;
+            }
             const role = lane.role === 'lead' ? 'lead-planner' : lane.role === 'frontend' ? 'frontend-planner' : lane.role === 'backend' ? 'backend-planner' : 'module-planner';
-            const route = routeFor(lane, lane.role === 'lead' ? 'lead' : 'planner');
-            const prompt = plannerPrompt('planner', run, lane);
-            const { result: child } = await spawnChild(exec, { kind: 'planner', laneId: lane.id, run, role, route, prompt, schema: PLAN_SCHEMA, timeoutMs: config.timeoutMs });
+            const assignment = roleContext('planner', lane, run);
+            const route = routeFor(lane, lane.role === 'lead' ? 'lead' : 'planner', assignment.route);
+            const prompt = `${assignment.text}\n\n${plannerPrompt('planner', run, lane)}`;
+            const { result: child } = await spawnChild(exec, { kind: 'planner', laneId: lane.id, run, role, route, prompt, schema: PLAN_SCHEMA, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
             if (child.stopReason !== 'completed') throw new Error(`Planner stopped: ${child.stopReason}${child.diagnostic ? ` (${child.diagnostic})` : ''}`);
             const plan = child.structured ?? JSON.parse(childText(child));
-            if (lane.role === 'lead') throw new Error('Use op "integrate" for the lead lane.');
-            A.setPlan(run, { laneId: lane.id, plan, expected: args.expectedRevision });
+            A.setPlan(run, { laneId: lane.id, plan, expected: args.expectedRevision, revise });
             break;
           }
           case 'integrate': {
@@ -418,10 +711,14 @@ export function apply(ctx, rawConfig = {}) {
               const lead = run.lanes.find(l => l.role === 'lead');
               if (!lead) throw new Error('No lead lane in this run.');
               if (run.lanes.some(l => l.role !== 'lead' && !l.plan)) throw new Error('All branch lanes need plans before integration.');
-              const route = routeFor(lead, 'lead');
-              const { result: child } = await spawnChild(exec, { kind: 'planner', laneId: lead.id, run, role: 'lead-planner', route, prompt: leadPrompt(run), schema: PLAN_SCHEMA, timeoutMs: config.timeoutMs });
+              if (lead.plan && lead.review?.version === lead.plan.version) throw new Error('The lead plan is already integrated and reviewed. Review remaining lanes or request changes instead of spawning another lead planner.');
+              const assignment = roleContext('planner', lead, run);
+              const route = routeFor(lead, 'lead', assignment.route);
+              const { result: child } = await spawnChild(exec, { kind: 'planner', laneId: lead.id, run, role: 'lead-planner', route, prompt: `${assignment.text}\n\n${leadPrompt(run)}`, schema: PLAN_SCHEMA, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
               if (child.stopReason !== 'completed') throw new Error(`Lead planner stopped: ${child.stopReason}${child.diagnostic ? ` (${child.diagnostic})` : ''}`);
               plan = child.structured ?? JSON.parse(childText(child));
+            } else if (config.allowAuthored !== true) {
+              throw new Error('Self-authored lead plans are disabled. Call integrate without the "plan" object so Atlas spawns its own read-only lead planner.');
             }
             const cross = { contract: plan.contract, risk: plan.risk, cost: plan.cost, acceptance: plan.acceptance };
             A.integrateLead(run, { expected: args.expectedRevision, plan, cross });
@@ -430,21 +727,32 @@ export function apply(ctx, rawConfig = {}) {
           case 'review': {
             const lane = run.lanes.find(l => l.id === args.laneId);
             if (!lane?.plan) throw new Error('Lane has no plan to review.');
+            if (lane.review?.version === lane.plan.version) throw new Error('This plan version already has a review. Replan the lane before requesting another review.');
             let review = args.review;
+            let actor = 'main-authored';
+            let source = 'authored';
             if (!review || typeof review !== 'object') {
-              const route = routeFor(lane, 'review');
-              const { result: child } = await spawnChild(exec, { kind: 'reviewer', laneId: lane.id, run, role: 'reviewer', route, prompt: reviewerPrompt(run, lane), schema: REVIEW_SCHEMA, timeoutMs: config.timeoutMs });
+              const assignment = roleContext('reviewer', lane, run);
+              const route = routeFor(lane, 'review', assignment.route);
+              const { childId, result: child } = await spawnChild(exec, { kind: 'reviewer', laneId: lane.id, run, role: 'reviewer', route, prompt: `${assignment.text}\n\n${reviewerPrompt(run, lane)}`, schema: REVIEW_SCHEMA, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
               if (child.stopReason !== 'completed') throw new Error(`Reviewer stopped: ${child.stopReason}${child.diagnostic ? ` (${child.diagnostic})` : ''}`);
               review = child.structured ?? JSON.parse(childText(child));
+              actor = `atlas-reviewer:${childId.slice(-6)}`;
+              source = 'spawned';
+            } else if (config.allowAuthored !== true) {
+              throw new Error('Self-authored pass reviews are disabled. Call review without the "review" object so Atlas spawns an independent read-only reviewer.');
             }
-            A.acceptReview(run, { laneId: lane.id, expected: args.expectedRevision, review: { actor: 'reviewer', version: lane.plan.version, outcome: review.outcome === 'changes' ? 'changes' : 'pass', findings: stringList(review.findings) ?? [], checks: stringList(review.checks) ?? [] } });
+            if (!['pass', 'changes'].includes(review.outcome)) throw new Error('Review outcome must be "pass" or "changes".');
+            A.acceptReview(run, { laneId: lane.id, expected: args.expectedRevision, review: { actor, source, version: lane.plan.version, outcome: review.outcome, findings: stringList(review.findings) ?? [], checks: stringList(review.checks) ?? [] } });
             break;
           }
           case 'approve_plan': {
             if (run.stage !== 'human_plan' || !run.approval) throw new Error('Plan is not awaiting human approval.');
-            const token = `[atlas-human:plan] ${run.id} ${run.approval.version} ${run.approval.digest}`;
-            if (!userSaid(exec, token)) throw new Error(`The user has not confirmed this plan. Show them this exact line to send in chat: ${token}`);
-            A.approvePlan(run, { expected: args.expectedRevision, actor: 'human', directive: `${run.approval.version}:${run.approval.digest}`, reason: args.reason || 'user confirmed plan digest' });
+            const lines = confirmationsFor(run);
+            const messageSeq = humanSaid(exec, run, lines);
+            if (messageSeq === null) throw missingConfirmation(lines);
+            A.approvePlan(run, { expected: args.expectedRevision, actor: 'human', directive: `${run.approval.version}:${run.approval.digest}`, reason: args.reason || 'user approved the readable plan sentence', messageSeq });
+            run.lastHumanMessageSeq = messageSeq;
             ledger({ kind: 'plan-approved', runId: run.id, digest: run.approvalHistory.at(-1)?.digest });
             break;
           }
@@ -460,19 +768,13 @@ export function apply(ctx, rawConfig = {}) {
             if (lane.role === 'lead') throw new Error('The lead lane integrates; it is never dispatched.');
             const files = Array.isArray(args.files) && args.files.length ? args.files : (lane.plan?.scope ?? []);
             const active = [...leases.values()].filter(l => l.kind === 'worker' && l.runId === run.id).length;
-            if (active >= (config.maxWorkers ?? 6)) throw new Error('Atlas worker concurrency limit reached.');
+            if (active >= (run.limits?.maxWorkers ?? config.maxWorkers ?? 6)) throw new Error('Atlas worker concurrency limit reached.');
+            const assignment = roleContext('worker', lane, run);
+            const route = routeFor(lane, 'worker', assignment.route);
             A.markDispatched(run, { laneId: lane.id, scope: files, expected: args.expectedRevision });
-            persist(run);
-            let spawned;
-            try {
-              const route = routeFor(lane, 'worker');
-              spawned = await spawnChild(exec, { kind: 'worker', laneId: lane.id, run, role: 'worker', route, prompt: workerPrompt(run, lane, files, args.feedback), schema: { type: 'object', properties: {} }, timeoutMs: config.timeoutMs });
-            } catch (error) {
-              if (lane.dispatch?.active) { lane.dispatch.active = false; lane.status = 'returned'; }
-              run.revision++;
-              persist(run);
-              throw error;
-            }
+            // The dispatch marker stays in memory until the child settles. A failed
+            // start is rolled back atomically and never becomes a phantom revision.
+            const spawned = await spawnChild(exec, { kind: 'worker', laneId: lane.id, run, role: 'worker', route, prompt: `${assignment.text}\n\n${workerPrompt(run, lane, files, args.feedback)}`, schema: { type: 'object', properties: {} }, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
             const { childId, lease, result: child } = spawned;
             const report = lease.report;
             const outcome = { childId, stopReason: child.stopReason, diagnostic: child.diagnostic ?? null, report };
@@ -485,7 +787,7 @@ export function apply(ctx, rawConfig = {}) {
             if (child.stopReason !== 'completed') laneNow.status = 'returned';
             persist(getRun(run.id));
             ledger({ kind: 'worker-finished', runId: run.id, laneId: lane.id, childId, stopReason: child.stopReason, hasReport: Boolean(report) });
-            return { ok: true, run: publicRun(getRun(run.id), exec), worker: outcome, next: 'Inspect the worker report and changed files; then call accept_work or return_work with expectedRevision.' };
+            return plain({ ok: true, run: publicRun(getRun(run.id), exec), worker: outcome, next: 'Inspect the worker report and changed files; then call accept_work or return_work with expectedRevision.' });
           }
           case 'accept_work': {
             const lane = run.lanes.find(l => l.id === args.laneId);
@@ -511,10 +813,12 @@ export function apply(ctx, rawConfig = {}) {
           }
           case 'approve_delivery': {
             if (run.stage !== 'deliver' || !run.delivery) throw new Error('No delivery is awaiting human decision.');
-            const token = `[atlas-human:delivery] ${run.id} ${A.deliveryDigest(run)}`;
-            if (!userSaid(exec, token)) throw new Error(`The user has not confirmed delivery. Show them this exact line to send in chat: ${token}`);
             if (!['accept', 'return'].includes(args.outcome)) throw new Error('outcome must be "accept" or "return".');
-            A.confirmDelivery(run, { expected: args.expectedRevision, actor: 'human', directive: A.deliveryDigest(run), reason: args.reason || 'user confirmed delivery digest', outcome: args.outcome });
+            const lines = confirmationsFor(run);
+            const messageSeq = humanSaid(exec, run, lines);
+            if (messageSeq === null) throw missingConfirmation(lines);
+            A.confirmDelivery(run, { expected: args.expectedRevision, actor: 'human', directive: A.deliveryDigest(run), reason: args.reason || 'user confirmed the readable delivery sentence', outcome: args.outcome, messageSeq });
+            run.lastHumanMessageSeq = messageSeq;
             ledger({ kind: 'delivery-decision', runId: run.id, outcome: args.outcome });
             break;
           }
@@ -526,15 +830,25 @@ export function apply(ctx, rawConfig = {}) {
             A.requestChange(run, { expected: args.expectedRevision, title: args.title, reason: args.reason, scope: args.scope, actor: 'main' });
             break;
           }
+          case 'archive': {
+            if (activeChildren(run) > 0) throw new Error('Cannot archive a run while Atlas child agents are still running. Wait for them or interrupt them first.');
+            A.bump(run, args.expectedRevision);
+            run.archivedAt = now();
+            run.archiveReason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim().slice(0, 500) : 'Archived by user';
+            ledger({ kind: 'run-archived', runId: run.id, reason: run.archiveReason });
+            break;
+          }
           default: throw new Error(`Unknown op "${String(op)}".`);
         }
         getRun(run.id);
         persist(run);
-        return { ok: true, ...publicRun(run, exec) };
+        return plain({ ok: true, ...publicRun(run, exec) });
       } catch (error) {
-        // Re-read persisted state if memory and disk diverged after a partial adapter step.
-        try { const latest = args?.run && runs.get(args.run); if (latest) persist(latest); } catch { /* ignore */ }
-        return { ok: false, error: error?.message ?? String(error) };
+        // Failed operations are attempts, not revisions. Restore the pre-call snapshot
+        // so validation errors, route errors and failed starts leave both state and
+        // revision exactly as they were. Nothing was written to disk before commit.
+        if (run && before) restore(run, before);
+        return plain({ ok: false, error: error?.message ?? String(error) });
       }
     },
   });
@@ -544,7 +858,7 @@ export function apply(ctx, rawConfig = {}) {
   }
   function plannerPrompt(kind, run, lane) {
     const lead = kind === 'lead';
-    return [
+    const lines = [
       `You are the ${lead ? 'Lead Planner' : `${lane.role} Planner`} for a gated workflow. You are read-only.`,
       `Run: ${run.id} — ${run.title}`,
       `Confirmed brief:\n${JSON.stringify(run.brief, null, 2)}`,
@@ -552,8 +866,15 @@ export function apply(ctx, rawConfig = {}) {
            : `Your lane: id=${lane.id}, role=${lane.role}, approved write scope=${JSON.stringify(lane.scope)}. Do not propose files outside this scope.`,
       lead ? 'Integrate into ONE plan. Populate "contributions" with each branch lane id exactly once. Document shared interfaces/contracts and cross-lane impact in "dependencies" (non-empty when frontend and backend both exist). Provide contract, risk, cost and acceptance as strings.'
            : 'Produce a concrete, testable plan inside your lane scope. Read files in the workspace only if needed.',
-      'Output JSON only, matching the schema: summary, approach, scope[], questions[] (use [] if none), evidence[] (facts with file paths/observations), tests[].',
-    ].join('\n\n');
+      'Treat brief evidence as claims to verify, not as facts. Read the actual files and report corrections or uncertainties in questions/evidence. Do not silently design around an assumption you could check.',
+      'The plan.scope array MUST contain only concrete repository-relative file paths taken from the approved write scope; never put prose, tasks, descriptions, wildcards or absolute paths in scope. A path can be in scope without being modified.',
+      'When ready, call the structured_output tool with one JSON object matching the schema: summary, approach, scope[], questions[] (use [] if none), evidence[], tests[]. Keep each evidence/test item concise (<=500 characters) and put long explanations in approach. Do not finish with a plain text answer: only the structured_output tool call counts as your result.',
+    ];
+    if (!lead && lane.review?.findings?.length) {
+      lines.push(`Previous independent review returned "${lane.review.outcome}" for the prior plan version. Findings:\n${lane.review.findings.map(finding => `- ${finding}`).join('\n')}\nReview checks:\n${(lane.review.checks ?? []).map(check => `- ${check}`).join('\n')}`);
+      lines.push('Revise the plan to address every finding explicitly. Do not ignore or merely restate the objection; name the concrete authoritative evidence source and responsible role/step for each acceptance criterion. Keep the same approved lane scope and constraints.');
+    }
+    return lines.join('\n\n');
   }
   function leadPrompt(run) { const lead = run.lanes.find(l => l.role === 'lead'); return plannerPrompt('lead', run, lead); }
   function reviewerPrompt(run, lane) {
@@ -563,7 +884,8 @@ export function apply(ctx, rawConfig = {}) {
       `Brief:\n${JSON.stringify(run.brief, null, 2)}`,
       `Lane ${lane.id} (${lane.role}) write scope ${JSON.stringify(lane.scope)} plan version ${lane.plan.version}:`,
       JSON.stringify(lane.plan, null, 2),
-      'Check: alignment with brief/acceptance, scope, missing tests, contract risks. Return JSON only matching schema: {outcome:"pass"|"changes", findings:[...], checks:[...]}. Use "changes" if material problems exist.',
+      'Review only from the brief, plan and repository evidence. Do not defer to the planner, main agent, or an imagined preferred verdict. Verify assumed facts, acceptance criteria, scope, missing tests and contract risks.',
+      'When ready, call the structured_output tool with {outcome:"pass"|"changes", findings:[...], checks:[...]}. Use "changes" for material problems; cite the specific missing or incorrect evidence. Do not finish with a plain text answer: only the structured_output tool call counts as your result.',
     ].join('\n\n');
   }
   function workerPrompt(run, lane, files, feedback) {
@@ -572,10 +894,10 @@ export function apply(ctx, rawConfig = {}) {
       `Confirmed brief:\n${JSON.stringify(run.brief, null, 2)}`,
       `Approved plan (version ${lane.plan.version}):\n${JSON.stringify(lane.plan, null, 2)}`,
       `You may ONLY modify these approved files (or files under these approved directories): ${JSON.stringify(files)}.`,
-      'Tools: use atlas_worker_read to inspect a file (returns sha256), atlas_worker_write to create/replace (pass expectedSha256 from the read, or null for a new file), and atlas_worker_report once at the end.',
-      'Do NOT use any other tool: no shell, no edit/write tools, no subagents. Tools outside your grant will be denied.',
+      'Tools: use atlas_worker_read to inspect a file (returns sha256), atlas_worker_write to create/replace (pass expectedSha256 from the read, or null for a new file), skill to load an assigned skill, read_image for read-only images, and atlas_worker_report once at the end.',
+      'Do NOT use any other tool: no shell, no generic edit/write tools, no subagents. Tools outside your grant will be denied. If skill text asks for an unavailable tool, use the granted Atlas tools where possible and report the gap.',
       feedback ? `Lead feedback for this round:\n${feedback}` : '',
-      'When done, call atlas_worker_report with {summary, changed:[files actually changed], failedChecks:[...], unresolved:[...]}, then end your turn immediately.',
+      'When done, call atlas_worker_report with {summary, changed:[files actually changed], failedChecks:[...], unresolved:[...]}. After that succeeds, call structured_output with {} to satisfy the DSH result schema, then end your turn.',
     ].filter(Boolean).join('\n\n');
   }
 
@@ -583,49 +905,281 @@ export function apply(ctx, rawConfig = {}) {
   try {
     const off = ctx.get('systemPrompt')?.section?.({
       name: 'workflow-atlas:guide', order: 60,
-      text: 'Workflow Atlas plugin: for tasks that warrant staged planning, use the workflow_atlas tool (inspect first). Human confirmation lines ([atlas-human:...]) are only valid when the user sends them. Delegate planning/review only through workflow_atlas; use its dispatch for bounded workers.',
+      text: "Workflow Atlas plugin: for non-trivial staged work, inspect first. The user must choose a main leader in the Atlas dock or /atlas menu before new; a Company/team preset is optional. The leader selection is persistent per conversation until the user changes or clears it; do not discard or replace it yourself. After classify, stop and ask the user to confirm Planner, Worker and independent Reviewer employees and their skills in the staffing panel before planning, reviewing or dispatching. Never pick staff or skills for the user. Inside a run do not use generic subagent/subagent_fork/send_message for lane work: call workflow_atlas plan, integrate, review and dispatch so Atlas spawns, bounds and accounts for its children using the confirmed employee assignments and DSH skills. Never author a pass review or self-approve a plan. Human gates use readable sentences returned as humanConfirmation; only a genuine new user message containing the sentence counts and the assistant must never send it for the user.",
     });
     if (typeof off === 'function') ctx.effect?.(() => off, 'workflow-atlas:guide');
   } catch { /* prompt section is optional */ }
-
-  // ---- slash command /atlas ----------------------------------------------
   try {
-    const off = ctx.get('commands')?.register?.({
-      name: 'atlas', description: 'Show Workflow Atlas runs for this conversation',
-      input: { hint: '[run-id]' },
-      handler: async (invocation) => {
-        const agent = invocation?.agent ?? invocation?.session?.agent;
-        const root = agent ? rootOf(agent) : null;
-        const mine = [...runs.values()].filter(r => !root || r.rootId === root);
-        if (!mine.length) return { kind: 'success', text: 'Workflow Atlas: no runs in this conversation yet. Ask the assistant to start one with the workflow_atlas tool ("new").' };
-        return { kind: 'success', text: mine.map(r => `${r.id} · ${r.stage} · rev ${r.revision} · ${r.title}`).join('\n') };
+    const off = ctx.get('systemPrompt')?.context?.({
+      name: 'workflow-atlas:main-leader', order: 61, required: false, interpolate: false,
+      text: ({ agent, scope, session }) => {
+        const subject = agent ?? scope ?? session;
+        const sessionId = subject?.id ?? session?.id;
+        if (!sessionId) return '';
+        // The main leader role belongs only to the root conversation Agent, never to Atlas or other subagents.
+        if (subject?.id && subject.session && rootOf(subject) !== subject.id) return '';
+        const selection = getLeaderSelection(sessionId);
+        if (!selection) return '';
+        const leader = organization.getEmployee(selection.leaderId);
+        if (!leader) return '### Workflow Atlas main leader\nThe main leader selected for this conversation no longer exists. Do not silently choose another employee. Ask the user to select a new main leader or clear the selection in the Atlas dock.';
+        const company = selection.companyId ? organization.getCompany(selection.companyId) : null;
+        const lines = [
+          '### Workflow Atlas main leader',
+          `The user selected "${leader.name}" (${leader.id}) as the main leader for this conversation. This role applies to how you handle the conversation: use the following duties and working discipline within your normal permissions. This is not a claim of independent identity, proof, or extra tool grant.`,
+          leader.instructions,
+        ];
+        if (leader.skills?.length) lines.push(`Recommended Skills for this employee: ${leader.skills.map(name => `"${name}"`).join(', ')}. Load them with the skill tool when relevant and available; report gaps instead of pretending they were used.`);
+        if (company) lines.push(`Optional Company/team preset: "${company.name}" (${company.id}). It supplies the staffing roster, default seats and budget; the main leader does not have to belong to this company.`);
+        else lines.push('No Company/team preset is selected. Staffing can use any Atlas employee.');
+        lines.push('This selection remains active for the conversation across new runs and plugin reloads until the user changes or clears it. For substantive work call workflow_atlas new (do not ask the user to select a leader again while this selection is active), shape the brief, then after classify stop so the user can confirm Planner, Worker and independent Reviewer in the Atlas staffing panel. Never choose staffing for the user.');
+        return lines.join('\n\n');
       },
     });
-    if (typeof off === 'function') ctx.effect?.(() => off, 'workflow-atlas:command');
-  } catch { /* optional */ }
+    if (typeof off === 'function') ctx.effect?.(() => off, 'workflow-atlas:main-leader-context');
+  } catch { /* dynamic leader context is optional */ }
 
-  // ---- status route for the composer dock --------------------------------
+  // Slash commands are client-owned contributions registered in client.js so
+  // DSH can show their localized labels, descriptions and icons in the `/` menu.
+
+  // ---- HTTP bridge for the interactive dock ------------------------------
   try {
     ctx.inject?.(['webServer'], scoped => {
       const web = scoped.get('webServer');
       if (!web?.register) return;
+      const send = (res, status, payload) => {
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(payload));
+      };
+      const readBody = async req => {
+        if (req.body && typeof req.body === 'object') return req.body;
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of req) {
+          bytes += chunk.length;
+          if (bytes > 128 * 1024) throw new Error('Request body is too large');
+          chunks.push(chunk);
+        }
+        const text = Buffer.concat(chunks).toString('utf8').trim();
+        return text ? JSON.parse(text) : {};
+      };
+      const dockView = r => {
+        const confirmations = confirmationsFor(r);
+        const company = r.companyId ? organization.getCompany(r.companyId) : null;
+        const leader = r.leaderId ? organization.getEmployee(r.leaderId) : null;
+        return {
+          id: r.id, title: r.title, stage: r.stage, tier: r.tier, revision: r.revision,
+          planVersion: r.planVersion ?? 0, nextAction: A.nextAction(r), confirmation: confirmations?.zh ?? null, confirmations,
+          updatedAt: r.updatedAt, workspace: r.workspace ? basename(r.workspace) : '',
+          company: company ? { id: company.id, name: company.name } : r.companyId ? { id: r.companyId, name: r.companyName ?? r.companyId } : null,
+          leader: r.leaderId ? { id: r.leaderId, name: leader?.name ?? r.leaderName ?? r.leaderId } : null,
+          staffing: staffingView(r),
+          approval: r.approval ? { version: r.approval.version, digest: r.approval.digest } : null,
+          lanes: (r.lanes ?? []).map(l => ({ id: l.id, role: l.role, status: l.status, planVersion: l.plan?.version ?? null, planSummary: l.plan?.summary ?? null, review: l.review?.outcome ?? null, reviewSource: l.review ? (l.review.source ?? 'authored') : null })),
+          assignments: (r.spawns ?? []).map(spawn => ({
+            childId: spawn.childId, kind: spawn.kind, laneId: spawn.laneId ?? null, role: spawn.role ?? null,
+            employee: spawn.employee ?? null, employeeSource: spawn.employeeSource ?? null, agentPreset: spawn.agentPreset ?? null,
+            skills: spawn.skills ?? [], route: spawn.route ?? null,
+            startedAt: spawn.startedAt ?? null, finishedAt: spawn.finishedAt ?? null, stopReason: spawn.stopReason ?? null, reportDelivered: spawn.reportDelivered === true,
+          })),
+          agents: { used: spawnCounts.get(r.id) ?? r.spawns?.length ?? 0, running: activeChildren(r), limit: r.limits?.maxAgents ?? childBudget(), maxWorkers: r.limits?.maxWorkers ?? config.maxWorkers ?? 6 },
+          pendingChange: r.deferred ? r.deferred.title : null,
+          delivery: r.delivery ? { approved: r.delivery.approved === true } : null,
+          authoredFallback: config.allowAuthored === true,
+        };
+      };
+      const auditView = r => {
+        const confirmed = r.staffing?.status === 'confirmed' ? staffingView(r).assignments : null;
+        const actual = (r.spawns ?? []).map(spawn => ({
+          childId: spawn.childId, kind: spawn.kind, laneId: spawn.laneId ?? null, role: spawn.role ?? null,
+          employee: spawn.employee ?? null, employeeSource: spawn.employeeSource ?? null, employeeDigest: spawn.employeeDigest ?? null,
+          skills: spawn.skills ?? [], route: spawn.route ?? null, agentPreset: spawn.agentPreset ?? null,
+          startedAt: spawn.startedAt ?? null, finishedAt: spawn.finishedAt ?? null, stopReason: spawn.stopReason ?? null, reportDelivered: spawn.reportDelivered === true,
+        }));
+        const staffingIssues = [];
+        for (const spawn of actual) {
+          const assignment = confirmed?.[spawn.laneId];
+          if (!assignment) { staffingIssues.push(`${spawn.kind} ${spawn.laneId ?? ''}: spawned without a confirmed lane staffing assignment`); continue; }
+          const expected = spawn.kind === 'reviewer' ? assignment.reviewerEmployeeId
+            : spawn.kind === 'worker' ? (assignment.workerEmployeeId ?? assignment.employeeId)
+              : (assignment.plannerEmployeeId ?? assignment.employeeId);
+          if (spawn.employee !== expected) staffingIssues.push(`${spawn.kind} ${spawn.laneId}: confirmed ${expected}, spawned ${spawn.employee ?? 'none'}`);
+        }
+        return {
+          ...dockView(r), createdAt: r.createdAt ?? null, archived: Boolean(r.archivedAt), archivedAt: r.archivedAt ?? null, archiveReason: r.archiveReason ?? null,
+          assignments: actual, staffingIssues,
+          approvals: (r.approvalHistory ?? []).map(item => ({ kind: item.kind ?? null, version: item.version ?? null, at: item.at ?? null, actor: item.actor ?? null, outcome: item.outcome ?? null, messageSeq: item.messageSeq ?? null, reason: item.reason ?? null })),
+          deliveryRecord: r.delivery ?? null,
+        };
+      };
+      const organizationView = async workspace => {
+        const byName = new Map();
+        const workspaces = [];
+        const addSkills = async (options, label) => {
+          const listed = await ctx.get('skills')?.list?.(options);
+          for (const skill of listed ?? []) {
+            if (!skill?.name) continue;
+            let entry = byName.get(skill.name);
+            if (!entry) {
+              entry = {
+                name: skill.name, description: skill.description ?? '', source: skill.source ?? '',
+                modelInvocable: skill.invocation?.modelInvocable !== false, userInvocable: skill.invocation?.userInvocable !== false,
+                workspaces: [],
+              };
+              byName.set(skill.name, entry);
+            }
+            if (label && String(skill.source ?? '').startsWith('project-') && !entry.workspaces.includes(label)) entry.workspaces.push(label);
+          }
+        };
+        let skillError = null;
+        let skillScopeCount = 0;
+        try {
+          const registry = ctx.get('workspaceRegistry');
+          const known = registry?.list?.() ?? [];
+          const labelByPath = new Map();
+          if (Array.isArray(known)) {
+            for (const item of known.slice(0, 32)) {
+              if (typeof item?.path !== 'string' || !item.path) continue;
+              const label = item.title || basename(item.path);
+              if (workspaces.some(w => w.path === item.path)) continue;
+              workspaces.push({ id: item.id ?? null, title: label, path: item.path, skills: 0 });
+              labelByPath.set(item.path, label);
+            }
+          }
+          let scopedAgents = 0;
+          const agentCwds = new Set();
+          const agents = ctx.get('agents')?.list?.() ?? [];
+          for (const agent of Array.isArray(agents) ? agents.slice(0, 64) : []) {
+            let cwd = null;
+            try { cwd = ctx.get('workingDirectory')?.get?.(agent) ?? agent?.session?.header?.cwd ?? workspace ?? null; } catch { /* agent-scope cwd is optional */ }
+            if (typeof cwd !== 'string' || !cwd) cwd = null;
+            if (cwd) agentCwds.add(cwd);
+            const label = cwd ? (labelByPath.get(cwd) ?? basename(cwd)) : null;
+            try {
+              // Scope is the agent itself: this merges the global Skill layer with
+              // the layers mounted by that agent's preset (e.g. bundled Agency skills).
+              await addSkills({ scope: agent, ...(cwd ? { cwd } : {}) }, label);
+              scopedAgents++;
+            } catch { /* one agent scope may be unavailable while other scopes still describe the catalog */ }
+          }
+          if (!scopedAgents) {
+            try { await addSkills(workspace ? { cwd: workspace } : {}, workspace ? basename(workspace) : null); }
+            catch (error) { skillError = error?.message ?? String(error); }
+          }
+          skillScopeCount = scopedAgents;
+          for (const item of workspaces) {
+            if (agentCwds.has(item.path)) continue;
+            try {
+              await addSkills({ cwd: item.path }, item.title);
+            } catch (error) {
+              if (!skillError) skillError = error?.message ?? String(error);
+            }
+          }
+        } catch (error) {
+          skillError = error?.message ?? String(error);
+        }
+        const installedSkills = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+        for (const item of workspaces) item.skills = installedSkills.filter(skill => skill.workspaces.includes(item.title)).length;
+        const modelCatalog = { available: false, default: null, groups: [], failures: [], error: null };
+        try {
+          const catalog = await ctx.get('modelController')?.catalog?.();
+          if (catalog && Array.isArray(catalog.groups)) {
+            modelCatalog.available = true;
+            modelCatalog.default = catalog.default ?? null;
+            modelCatalog.failures = Array.isArray(catalog.failures) ? catalog.failures : [];
+            modelCatalog.groups = catalog.groups.map(group => ({
+              id: group.id, name: group.name ?? group.id,
+              models: (group.models ?? []).map(model => ({
+                id: model.id, name: model.name ?? model.id, description: model.description ?? '',
+                reasoning: model.reasoning ? {
+                  defaultEffort: model.reasoning.defaultEffort ?? null,
+                  efforts: (model.reasoning.efforts ?? []).map(effort => ({ id: effort.id, name: effort.name ?? effort.id, description: effort.description ?? '' })),
+                } : null,
+              })),
+            }));
+          }
+        } catch (error) {
+          modelCatalog.error = error?.message ?? String(error);
+        }
+        const localContext = {
+          platform: process.platform, architecture: process.arch,
+          nodeVersion: process.version,
+          skills: { total: installedSkills.length, modelInvocable: installedSkills.filter(skill => skill.modelInvocable).length, scopes: skillScopeCount, error: skillError },
+          models: {
+            available: modelCatalog.available, default: modelCatalog.default,
+            providers: modelCatalog.groups.length,
+            models: modelCatalog.groups.reduce((sum, group) => sum + group.models.length, 0),
+          },
+          workspaces,
+        };
+        return { companies: organization.listCompanies(), employees: organization.listEmployees(), installedSkills, modelCatalog, localContext, backupAvailable: organization.hasBackup() };
+      };
       scoped.effect(() => web.register({
         kind: 'prefix', path: '/workflow-atlas', auth: 'anonymous',
-        handler: (req, res) => {
+        handler: async (req, res) => {
           try {
-            if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
             const u = new URL(req.url ?? '/', 'http://dsh.internal');
-            if (!u.pathname.endsWith('/runs')) { res.writeHead(404); res.end(); return; }
-            const rootId = u.searchParams.get('sessionId');
-            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-            const confirmationOf = r => {
-              if (r.stage === 'align' && r.briefDraft) return `[atlas-human:brief] ${r.id} ${briefDigest(r.briefDraft)}`;
-              if (r.stage === 'human_plan' && r.approval) return `[atlas-human:plan] ${r.id} ${r.approval.version} ${r.approval.digest}`;
-              if (r.stage === 'deliver' && r.delivery) return `[atlas-human:delivery] ${r.id} ${A.deliveryDigest(r)}`;
-              return null;
-            };
-            res.end(JSON.stringify(rootId ? [...runs.values()].filter(r => r.rootId === rootId).map(r => ({ id: r.id, title: r.title, stage: r.stage, tier: r.tier, revision: r.revision, nextAction: A.nextAction(r), confirmation: confirmationOf(r), updatedAt: r.updatedAt })) : []));
-          } catch { res.writeHead(500); res.end(); }
+            const tail = u.pathname.replace(/^\/workflow-atlas\/?/, '').replace(/\/+$/, '');
+            if (req.method === 'GET' && tail === 'runs') {
+              const rootId = u.searchParams.get('sessionId');
+              return send(res, 200, rootId ? [...runs.values()].filter(r => r.rootId === rootId && !r.archivedAt).map(dockView) : []);
+            }
+            if (req.method === 'GET' && tail === 'organization') {
+              const sessionId = u.searchParams.get('sessionId');
+              const run = [...runs.values()].find(r => r.rootId === sessionId);
+              const leaderSelection = sessionId ? getLeaderSelection(sessionId) : null;
+              return send(res, 200, { ...(await organizationView(run?.workspace)), leaderSelection, pendingLeader: leaderSelection });
+            }
+            if (req.method === 'GET' && tail === 'history') {
+              const limit = Math.max(1, Math.min(100, Number(u.searchParams.get('limit')) || 50));
+              const sorted = [...runs.values()].sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))).slice(0, limit).map(auditView);
+              return send(res, 200, { runs: sorted, total: runs.size });
+            }
+            if (req.method === 'GET' && tail === 'organization/export') return send(res, 200, organization.exportData());
+            if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'Unknown Workflow Atlas endpoint' });
+            const body = await readBody(req);
+            if (tail === 'leader') {
+              const selection = selectLeaderByUser(body.sessionId, { leaderId: body.leaderId, companyId: body.companyId });
+              return send(res, 200, { ok: true, leaderSelection: selection, pendingLeader: selection });
+            }
+            if (tail === 'leader/clear') {
+              const cleared = clearLeaderByUser(body.sessionId);
+              return send(res, 200, { ok: true, ...cleared, leaderSelection: null, pendingLeader: null });
+            }
+            if (tail === 'staffing') {
+              const run = getRun(body.runId);
+              if (!body.sessionId || body.sessionId !== run.rootId) return send(res, 403, { ok: false, error: 'Only the conversation that owns this run can confirm staffing' });
+              const staffing = confirmStaffingByUser(run, body.assignments ?? {});
+              return send(res, 200, { ok: true, staffing, run: dockView(run) });
+            }
+            if (tail === 'plan/cancel') {
+              const run = getRun(body.runId);
+              if (!body.sessionId || body.sessionId !== run.rootId) return send(res, 403, { ok: false, error: 'Only the conversation that owns this run can cancel its pending plan' });
+              const result = cancelPlanByUser(run, body.reason);
+              return send(res, 200, { ok: true, run: dockView(run), wakeQueued: result.wakeQueued });
+            }
+            if (tail === 'archive') {
+              const run = getRun(body.runId);
+              if (!body.sessionId || body.sessionId !== run.rootId) return send(res, 403, { ok: false, error: 'Only the conversation that owns this run can archive it' });
+              if (activeChildren(run) > 0) return send(res, 409, { ok: false, error: 'Cannot archive while Atlas child agents are still running.' });
+              A.bump(run, body.expectedRevision);
+              run.archivedAt = now();
+              run.archiveReason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 500) : 'Archived by user from the Workflow Atlas dock';
+              persist(run);
+              ledger({ kind: 'run-archived', runId: run.id, reason: run.archiveReason, actor: 'user' });
+              return send(res, 200, { ok: true, archived: true, run: dockView(run) });
+            }
+            if (tail === 'organization/import') {
+              const summary = organization.importData(body.payload, { mode: body.mode });
+              return send(res, 200, { ok: true, summary, ...(await organizationView()) });
+            }
+            if (tail === 'employee') return send(res, 200, { ok: true, employee: organization.saveEmployee(body.employee), ...(await organizationView()) });
+            if (tail === 'company') return send(res, 200, { ok: true, company: organization.saveCompany(body.company), ...(await organizationView()) });
+            if (tail === 'employee/delete') return send(res, 200, { ok: true, ...organization.removeEmployee(body.id), ...(await organizationView()) });
+            if (tail === 'company/delete') return send(res, 200, { ok: true, ...organization.removeCompany(body.id), ...(await organizationView()) });
+            return send(res, 404, { ok: false, error: 'Unknown Workflow Atlas endpoint' });
+          } catch (error) {
+            return send(res, 400, { ok: false, error: error?.message ?? String(error) });
+          }
         },
       }), 'workflow-atlas:status-route');
     });
@@ -638,5 +1192,5 @@ export function apply(ctx, rawConfig = {}) {
     leases.clear();
   }, 'workflow-atlas:lifecycle');
 
-  return { leases, runs, dataDir };
+  return { leases, runs, dataDir, organization, selectLeaderByUser, clearLeaderByUser, confirmStaffingByUser, getLeaderSelection, getPendingLeader: getLeaderSelection };
 }

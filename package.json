@@ -1,8 +1,8 @@
 {
   "name": "dsh-workflow-atlas",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Stage-gated Manager–Planner–Worker workflow for DSH: human brief/plan/delivery gates, read-only planners and reviewers, bounded workers, versioned change rounds and retrospective.",
+  "description": "Self-contained Workflow Atlas plugin for DSH: built-in and custom Company/Employee rosters, user-selected main leader, interactive staffing confirmation of employees, independent reviewers and installed DSH skills, bounded child agents, readable human approvals and a native composer dock.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -20,13 +20,15 @@
     "index.js",
     "client.js",
     "src/atlas.js",
+    "src/roles.js",
+    "src/organization.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md"
   ],
   "scripts": {
-    "test": "node src/smoke.test.js && node test/host.test.js"
+    "test": "node src/smoke.test.js && node test/host.test.js && node test/client.test.js"
   },
   "dsh": {
     "bundle": {

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Workflow Atlas 工作流图集",
-    "description": "带阶段门禁的 Manager–Planner–Worker 工作流：确认 Brief、只读 Planner/Lead 规划、独立 Review、用户以摘要确认计划、受限 Worker 执行、用户验收与复盘沉淀。提供 workflow_atlas 与 atlas_worker_* 工具、输入框状态栏和 /atlas 命令。自动子代理需在插件配置中设置 route {provider, model}；人工确认口令只有由你在对话中亲自发送才生效。"
+    "description": "自包含的 DSH Workflow Atlas 插件。用户可为当前对话独立选择持久保存的主负责人，其职责上下文立即注入并可随时清除；Company 团队预设可选，仅提供席位、候选员工和预算，不绑定负责人。分类后用户必须为每个 lane 分别确认 Planner、Worker、独立 Reviewer 及其 Skills，确认前不会派生子代理。包含 Atlas 自有的公司/员工设置、本机模型与 Skill 自动读取、运行审计、原子 JSON 导入导出、自然语言人工审批，以及带图标的一体化 /atlas 命令菜单。"
   }
 }
