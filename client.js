@@ -35,7 +35,7 @@ window.__ModuleLoader__.load({
         errorRetry: 'Use Refresh to retry.', roleLead: 'lead', roleFrontend: 'frontend', roleBackend: 'backend', roleModule: 'module',
         chooseCompany: 'Company preset · optional', chooseNoCompany: 'No company — all employees', companyOptionalHint: 'A company is an optional team preset for default planners, workers, reviewers and budget. It does not bind the main leader.', chooseLeader: 'Main leader', confirmLeader: 'Set main leader', saving: 'Saving…', leaderSet: 'Leader selected', leaderSaved: 'Ready. Keep going in the conversation with this leader.', leaderCleared: 'Leader selection cleared.', clearLeader: 'Clear leader', clearing: 'Clearing…', loadingTeam: 'Loading employees and team presets…',
         staffingTitle: 'Confirm the team', staffingHint: 'Review every seat before any child is created. Choose a Planner, a Worker and an independent Reviewer for each lane. Planner and Worker may be the same employee; the Reviewer must be different from both.',
-        staffingFor: '{lane} · {role}', planner: 'Planner', worker: 'Worker', reviewer: 'Independent reviewer', skills: 'Skills', confirmTeam: 'Confirm team & continue', confirmingTeam: 'Confirming…', staffingSaved: 'Team confirmed by you.', recommended: 'recommended', noSkills: 'No extra skills', leaderLabel: 'Main leader', noLeader: 'No leader', teamEmpty: 'The lead has not classified lanes yet.',
+        staffingFor: '{lane} · {role}', planner: 'Planner', worker: 'Worker', reviewer: 'Independent reviewer', skills: 'Skills', confirmTeam: 'Confirm team & continue', confirmingTeam: 'Confirming…', staffingSaved: 'Team confirmed by you.', recommended: 'recommended', recommendedMissing: 'not available on this machine', noSkills: 'No extra skills', leaderLabel: 'Main leader', noLeader: 'No leader', teamEmpty: 'The lead has not classified lanes yet.',
       },
       zh: {
         brand: 'Workflow Atlas',
@@ -64,7 +64,7 @@ window.__ModuleLoader__.load({
         errorRetry: '点刷新图标重试。', roleLead: 'lead', roleFrontend: 'frontend', roleBackend: 'backend', roleModule: 'module',
         chooseCompany: '公司团队预设 · 可选', chooseNoCompany: '不选公司 — 从全部员工中选择', companyOptionalHint: '公司只是可选的团队预设，用于默认 Planner、Worker、Reviewer 与预算；它不会绑定主负责人。', chooseLeader: '主负责人', confirmLeader: '选定主负责人', saving: '保存中…', leaderSet: '已选定负责人', leaderSaved: '已选定。继续在对话中向这位负责人交办任务。', leaderCleared: '主负责人选择已清除。', clearLeader: '清除负责人', clearing: '清除中…', loadingTeam: '正在读取员工与团队预设…',
         staffingTitle: '确认组队', staffingHint: '派发前先确认每个席位。每个 lane 分别选择 Planner、Worker 和独立的 Reviewer；Planner 与 Worker 可以是同一员工，但 Reviewer 必须与二者都不同。',
-        staffingFor: '{lane} · {role}', planner: '规划 Planner', worker: '执行 Worker', reviewer: '独立评审', skills: 'Skills', confirmTeam: '确认组队并继续', confirmingTeam: '确认中…', staffingSaved: '已由用户确认组队。', recommended: '推荐', noSkills: '未选择额外 Skills', leaderLabel: '主负责人', noLeader: '未选择负责人', teamEmpty: '主负责人还没有划分工作 lane。',
+        staffingFor: '{lane} · {role}', planner: '规划 Planner', worker: '执行 Worker', reviewer: '独立评审', skills: 'Skills', confirmTeam: '确认组队并继续', confirmingTeam: '确认中…', staffingSaved: '已由用户确认组队。', recommended: '推荐', recommendedMissing: '本机不可用', noSkills: '未选择额外 Skills', leaderLabel: '主负责人', noLeader: '未选择负责人', teamEmpty: '主负责人还没有划分工作 lane。',
       },
     };
 
@@ -74,7 +74,7 @@ window.__ModuleLoader__.load({
         companies: 'Companies', employees: 'Employees', newCompany: 'New company', newEmployee: 'New employee', loading: 'Loading organization…', refresh: 'Refresh', retry: 'Retry',
         builtin: 'Built-in', custom: 'Custom', edit: 'Edit', duplicate: 'Duplicate', delete: 'Delete', confirmCompany: 'Delete company "{name}"?', confirmEmployee: 'Delete employee "{name}"?',
         saved: 'Saved.', readOnly: 'Built-in template · read-only', noCompanies: 'No companies yet.', noEmployees: 'No employees yet.', noSkillsFound: 'No installed skills discovered yet. Refresh or install skills through DSH first.',
-        employeeId: 'Employee ID', name: 'Name', description: 'Description', instructions: 'Role instructions', skills: 'Recommended skills', save: 'Save', saving: 'Saving…', cancel: 'Cancel', idHint: 'lowercase letters, digits, hyphens; cannot be changed later',
+        employeeId: 'Employee ID', name: 'Name', description: 'Description', instructions: 'Role instructions', skills: 'Recommended skills', advisoryLabel: 'Suggested skills · advisory only', recommended: 'recommended', recommendedMissing: 'not available on this machine', save: 'Save', saving: 'Saving…', cancel: 'Cancel', idHint: 'lowercase letters, digits, hyphens; cannot be changed later',
         companyId: 'Company ID', leader: 'Main leader', teamLeaderDefault: 'Default team leader', members: 'Members', seats: 'Default seats', selectLeader: 'Select a main leader', selectMember: 'Select at least one employee',
         seatPlanner: 'Planner', seatLead: 'Lead', seatReviewer: 'Reviewer', seatFrontend: 'Frontend', seatBackend: 'Backend', seatModule: 'Module', defaultSeat: 'Default (inherit)', none: 'Not set',
         routeTitle: 'Default model route · optional', routeLabel: 'Route', routeHint: 'Leave empty to inherit the conversation model. Both provider and model must be filled together. Explicit lane.assign and plugin roles overrides win.', routeProvider: 'Provider', routeModel: 'Model', routeEffort: 'Reasoning effort',
@@ -92,7 +92,7 @@ window.__ModuleLoader__.load({
         companies: '公司 / 团队', employees: '员工', newCompany: '新建公司', newEmployee: '新建员工', loading: '正在读取组织数据…', refresh: '刷新', retry: '重试',
         builtin: '内置', custom: '自定义', edit: '编辑', duplicate: '复制', delete: '删除', confirmCompany: '确认删除公司「{name}」吗？', confirmEmployee: '确认删除员工「{name}」吗？',
         saved: '已保存。', readOnly: '内置模板 · 只读', noCompanies: '还没有公司。', noEmployees: '还没有员工。', noSkillsFound: '还没有发现已安装的 Skills。请先刷新或通过 DSH 安装 Skill。',
-        employeeId: '员工 ID', name: '名字', description: '简介', instructions: '岗位职责与工作准则', skills: '推荐 Skills', save: '保存', saving: '保存中…', cancel: '取消', idHint: '小写字母、数字、连字符；保存后不可修改 ID',
+        employeeId: '员工 ID', name: '名字', description: '简介', instructions: '岗位职责与工作准则', skills: '推荐 Skills', advisoryLabel: '建议 Skills · 仅供参考', recommended: '推荐', recommendedMissing: '本机不可用', save: '保存', saving: '保存中…', cancel: '取消', idHint: '小写字母、数字、连字符；保存后不可修改 ID',
         companyId: '公司 ID', leader: '主负责人', teamLeaderDefault: '团队默认负责人', members: '成员', seats: '默认席位映射', selectLeader: '请选择主负责人', selectMember: '请至少选择一名员工',
         seatPlanner: '规划', seatLead: '整合规划', seatReviewer: '独立评审', seatFrontend: '前端', seatBackend: '后端', seatModule: '通用模块', defaultSeat: '默认（继承）', none: '未指定',
         routeTitle: '默认模型路由 · 可选', routeLabel: '模型路由', routeHint: '留空则继承当前对话模型。Provider 与 Model 必须同时填写或同时留空；显式 lane.assign 与插件 roles 覆盖优先。', routeProvider: 'Provider', routeModel: 'Model', routeEffort: '推理强度',
@@ -295,6 +295,10 @@ window.__ModuleLoader__.load({
 .atlas-check>span,.atlas-skill-option>span{min-width:0;overflow-wrap:anywhere}
 .atlas-skill-tags{display:flex;flex-wrap:wrap;gap:6px}
 .atlas-tag{font-size:11px;line-height:16px;padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent);color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.atlas-tag[data-missing="true"],.atlas-skill-option[data-missing="true"]>span{color:var(--dsw-alias-label-tertiary);opacity:.72}
+.atlas-tag[data-missing="true"]{background:transparent;border:1px dashed var(--dsw-alias-border-l1,rgba(127,127,127,.24))}
+.atlas-skill-option[data-missing="true"] input{cursor:not-allowed}
+.atlas-advisory{display:flex;flex-direction:column;gap:4px}
 .atlas-settings-empty{padding:18px 0;color:var(--dsw-alias-label-tertiary);font-size:13px}
 .atlas-notice{font-size:12px;line-height:18px;color:var(--atlas-good)}
 .atlas-form-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -544,6 +548,9 @@ window.__ModuleLoader__.load({
         : employees.length ? { companyId: '', leaderId: (employees.find(employee => employee.id === 'tech-lead') ?? employees[0]).id } : null);
       const company = companies.find(c => c.id === draft?.companyId) ?? null;
       const leader = employees.find(employee => employee.id === draft?.leaderId) ?? null;
+      // Suggested skills are read-only hints; only skills installed and model-invocable here are offered for confirmation.
+      const installedNames = new Set((organization?.installedSkills ?? []).filter(skill => skill.modelInvocable !== false).map(skill => skill.name));
+      const suggestedSkills = leader?.recommendedSkills ?? [];
       const saved = Boolean(pendingLeader && draft && pendingLeader.leaderId === draft.leaderId && (pendingLeader.companyId ?? '') === (draft.companyId ?? ''));
       return h('section', {
         className: 'atlas-card', role: 'region', 'aria-label': t.brand,
@@ -577,7 +584,11 @@ window.__ModuleLoader__.load({
               leader ? h('div', { className: 'atlas-picked' },
                 h('strong', null, `${leader.name}${company ? ` · ${company.name}` : ''}`),
                 h('span', null, leader.description || company?.description || ''),
-                leader.skills?.length ? h('span', null, `${t.skills} · ${leader.skills.join(' · ')} · ${t.recommended}`) : null,
+                leader.skills?.length ? h('span', null, `${t.skills} · ${leader.skills.join(' · ')} · ${t.recommended}`)
+                  : suggestedSkills.length ? h('span', { className: 'atlas-skill-tags', 'data-advisory': 'true' },
+                    h('span', null, `${t.skills} · ${t.recommended}`),
+                    suggestedSkills.map(name => h('span', { key: name, className: 'atlas-tag', 'data-missing': installedNames.has(name) ? undefined : 'true' }, installedNames.has(name) ? name : `${name} · ${t.recommendedMissing}`)),
+                  ) : null,
               ) : null,
               h('div', { className: 'atlas-actions' },
                 h('button', {
@@ -623,6 +634,9 @@ window.__ModuleLoader__.load({
       const companyMissing = Boolean(companyId && !company);
       const employees = company ? company.employees.map(id => organization.employees.find(e => e.id === id)).filter(Boolean) : (organization?.employees ?? []);
       const installed = (organization?.installedSkills ?? []).filter(skill => skill.modelInvocable !== false);
+      const installedNames = new Set(installed.map(skill => skill.name));
+      // Bound skills win; otherwise advisory recommendations become defaults only when installed and model-invocable here.
+      const employeeSkills = employee => employee?.skills?.length ? [...employee.skills] : (employee?.recommendedSkills ?? []).filter(name => installedNames.has(name));
       const byId = new Map(employees.map(e => [e.id, e]));
       const skillKey = side => side === 'planner' ? 'plannerSkills' : side === 'worker' ? 'workerSkills' : 'reviewerSkills';
       const toggleSkill = (laneId, side, name) => {
@@ -638,7 +652,7 @@ window.__ModuleLoader__.load({
         setDraft(prev => {
           const cur = prev[laneId] ?? {};
           if (side === 'reviewer') {
-            return { ...prev, [laneId]: { ...cur, reviewerEmployeeId: id, reviewerSkills: [...(chosen?.skills ?? [])] } };
+            return { ...prev, [laneId]: { ...cur, reviewerEmployeeId: id, reviewerSkills: employeeSkills(chosen) } };
           }
           const nextPlanner = side === 'planner' ? id : cur.plannerEmployeeId;
           const nextWorker = side === 'worker' ? id : cur.workerEmployeeId;
@@ -649,27 +663,34 @@ window.__ModuleLoader__.load({
             const alternative = employees.find(employee => employee.id !== nextPlanner && employee.id !== nextWorker && employee.id === fallback)
               ?? employees.find(employee => employee.id !== nextPlanner && employee.id !== nextWorker);
             reviewerId = alternative?.id ?? '';
-            reviewerSkills = [...(alternative?.skills ?? [])];
+            reviewerSkills = employeeSkills(alternative);
           }
           return {
             ...prev,
             [laneId]: {
               ...cur,
-              [`${side}EmployeeId`]: id, [skillKey(side)]: [...(chosen?.skills ?? [])],
+              [`${side}EmployeeId`]: id, [skillKey(side)]: employeeSkills(chosen),
               reviewerEmployeeId: reviewerId, reviewerSkills,
             },
           };
         });
       };
       const skillChooser = (laneId, side, selected, employee, roleLabel) => {
-        const names = [...new Set([...(employee?.skills ?? []), ...installed.map(s => s.name), ...selected])];
+        const bound = employee?.skills ?? [];
+        const suggested = employee?.recommendedSkills ?? [];
+        const hint = bound.length ? ` · ${t.recommended}` : suggested.length ? ` · ${t.recommended} · ${t.advisoryLabel}` : '';
+        const names = [...new Set([...bound, ...suggested, ...installed.map(s => s.name), ...selected])];
         if (!names.length) return h('div', { className: 'atlas-note' }, t.noSkills);
         return h('details', { className: 'atlas-skills-details' },
-          h('summary', null, `${roleLabel} · ${t.skills} · ${selected.length}${employee?.skills?.length ? ` · ${t.recommended}` : ''}`),
+          h('summary', null, `${roleLabel} · ${t.skills} · ${selected.length}${hint}`),
           h('div', { className: 'atlas-skills-list' }, names.map(name => {
-            return h('label', { key: name, className: 'atlas-skill-option' },
-              h('input', { type: 'checkbox', checked: selected.includes(name), onChange: () => toggleSkill(laneId, side, name) }),
-              h('span', null, name),
+            // Explicitly bound skills keep their previous checkbox behavior. Missing advisory names stay visible but cannot be selected, and never enter the submitted draft.
+            const boundHere = bound.includes(name);
+            const missing = !boundHere && suggested.includes(name) && !installedNames.has(name);
+            const offered = boundHere || (suggested.includes(name) && installedNames.has(name));
+            return h('label', { key: name, className: 'atlas-skill-option', 'data-missing': missing ? 'true' : undefined, 'data-recommended': offered ? 'true' : undefined },
+              h('input', { type: 'checkbox', checked: selected.includes(name), disabled: missing, onChange: () => toggleSkill(laneId, side, name) }),
+              h('span', null, missing ? `${name} · ${t.recommendedMissing}` : offered ? `${name} · ${t.recommended}` : name),
             );
           })),
         );
@@ -844,6 +865,8 @@ window.__ModuleLoader__.load({
       const installed = organization?.installedSkills ?? [];
       const selectable = installed.filter(skill => skill.modelInvocable !== false);
       const names = [...new Set([...selectable.map(s => s.name), ...draft.skills])];
+      // Advisory hints only: suggested names never enter draft.skills unless the user ticks an installed checkbox.
+      const advisory = initial?.recommendedSkills ?? [];
       const byName = new Map(installed.map(s => [s.name, s]));
       const modelCatalog = organization?.modelCatalog ?? { available: false, groups: [] };
       const groups = modelCatalog.groups ?? [];
@@ -941,6 +964,13 @@ window.__ModuleLoader__.load({
               h('span', null, name),
             );
           })),
+          advisory.length ? h('div', { className: 'atlas-advisory', 'data-advisory': 'true' },
+            h('span', { className: 'atlas-settings-hint' }, t.advisoryLabel),
+            h('span', { className: 'atlas-skill-tags' }, advisory.map(name => {
+              const available = selectable.some(skill => skill.name === name);
+              return h('span', { key: name, className: 'atlas-tag', 'data-missing': available ? undefined : 'true' }, available ? name : `${name} · ${t.recommendedMissing}`);
+            })),
+          ) : null,
         ),
         routeEditor,
         error ? h('div', { className: 'atlas-note', 'data-error': 'true', role: 'alert' }, error) : null,
@@ -1236,12 +1266,17 @@ window.__ModuleLoader__.load({
           ),
         );
       });
+      const selectableNames = new Set((data.installedSkills ?? []).filter(skill => skill.modelInvocable !== false).map(skill => skill.name));
       const employeeCards = employees.map(employee => {
         const custom = employee.source === 'custom';
         return h('article', { className: 'atlas-entity', key: employee.id, 'data-entity': 'employee', 'data-id': employee.id, 'data-source': employee.source },
           h('div', { className: 'atlas-entity-head' }, h('span', { className: 'atlas-entity-name' }, employee.name), h('span', { className: 'atlas-id' }, employee.id), h('span', { className: 'atlas-badge', 'data-source': employee.source }, sourceLabel(employee.source))),
           employee.description ? h('p', { className: 'atlas-entity-desc' }, employee.description) : null,
-          employee.skills?.length ? h('div', { className: 'atlas-skill-tags' }, employee.skills.map(name => h('span', { key: name, className: 'atlas-tag' }, name))) : h('p', { className: 'atlas-entity-meta' }, t.noSkills),
+          employee.skills?.length ? h('div', { className: 'atlas-skill-tags' }, employee.skills.map(name => h('span', { key: name, className: 'atlas-tag' }, name)))
+            : employee.recommendedSkills?.length ? h('div', { className: 'atlas-advisory', 'data-advisory': 'true' },
+              h('span', { className: 'atlas-settings-hint' }, t.advisoryLabel),
+              h('div', { className: 'atlas-skill-tags' }, employee.recommendedSkills.map(name => h('span', { key: name, className: 'atlas-tag', 'data-missing': selectableNames.has(name) ? undefined : 'true' }, selectableNames.has(name) ? name : `${name} · ${t.recommendedMissing}`))),
+            ) : h('p', { className: 'atlas-entity-meta' }, t.noSkills),
           employee.route ? h('p', { className: 'atlas-entity-meta' }, `${t.routeTitle} · ${employee.route.provider} / ${employee.route.model}${employee.route.effort ? ` / ${employee.route.effort}` : ''}`) : null,
           h('div', { className: 'atlas-entity-actions' },
             custom ? h('button', { type: 'button', className: 'atlas-btn', onClick: () => open('employee', 'edit', employee) }, t.edit) : null,

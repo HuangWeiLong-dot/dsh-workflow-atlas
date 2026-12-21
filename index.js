@@ -297,10 +297,33 @@ export function apply(ctx, rawConfig = {}) {
       proposedAt: s.proposedAt ?? null, confirmedAt: s.confirmedAt ?? null, confirmedBy: s.confirmedBy ?? null,
     };
   }
-  function proposeStaffing(run) {
+  // Resolve advisory recommended skills to installed, model-invocable names.
+  // This only proposes defaults for the user to confirm; nothing is loaded here.
+  async function invocableSkillNames(agent, workspace) {
+    const names = new Set();
+    const skills = ctx.get('skills');
+    if (typeof skills?.list !== 'function') return names;
+    const add = async options => {
+      let listed;
+      try { listed = await skills.list(options); } catch { return; }
+      for (const skill of listed ?? []) {
+        if (typeof skill?.name === 'string' && skill.name && skill.invocation?.modelInvocable !== false) names.add(skill.name);
+      }
+    };
+    let cwd = workspace || null;
+    if (!cwd && agent) { try { cwd = workspaceOf(agent) || null; } catch { cwd = null; } }
+    try { if (agent) await add({ scope: agent, ...(cwd ? { cwd } : {}) }); } catch { /* optional preset scope */ }
+    if (cwd) await add({ cwd });
+    return names;
+  }
+  async function proposeStaffing(run, agent) {
     const company = run.companyId ? organization.getCompany(run.companyId) : null;
     if (run.companyId && !company) throw new Error(`Unknown company preset for this run: ${String(run.companyId)}`);
-    const assignments = organization.assignDefaults(run.companyId ?? null, run.lanes);
+    const installed = await invocableSkillNames(agent, run.workspace);
+    const resolveSkills = employee => employee.skills?.length
+      ? [...employee.skills]
+      : (employee.recommendedSkills ?? []).filter(name => installed.has(name));
+    const assignments = organization.assignDefaults(run.companyId ?? null, run.lanes, resolveSkills);
     run.staffing = { status: 'pending', companyId: run.companyId ?? null, leaderId: run.leaderId, assignments, proposedAt: now(), confirmedAt: null, confirmedBy: null };
     return run.staffing;
   }
@@ -607,7 +630,7 @@ export function apply(ctx, rawConfig = {}) {
   const stringList = v => Array.isArray(v) ? v.map(String) : undefined;
   registerTool({
     name: 'workflow_atlas',
-    description: "Stage-gated Manager–Planner–Worker workflow with an Atlas-owned employee/company roster. ALWAYS inspect first. new requires the user-selected persistent main leader in the Workflow Atlas dock or /atlas menu; never choose a leader for the user. The leader selection stays active across runs until the user changes or clears it and injects its role context into the main conversation. Company is an optional team preset supplying team seats, candidates and budgets; it does not bind the leader. After classify, stop for the user to confirm Planner, Worker and independent Reviewer employees and skills in the dock; no child spawns before confirmation. Ops: inspect, brief, preview_brief, confirm_brief, classify, archive, plan, integrate, review, dispatch, accept_work, return_work, deliver, approve_plan, reject_plan, approve_delivery, retrospective, request_change, abort_plan_review, new, save_employee, save_company, delete_employee, delete_company. save_employee accepts optional route{provider,model,effort}; save_company accepts optional budget{maxAgents,maxWorkers}. archive with {run,expectedRevision,reason} hides an obsolete run from the Dock while retaining it in history. Company budgets override global limits for that run. An assigned employee default route is used after explicit lane.assign/config.roles overrides and before the global route. Inside a run never use generic subagent tools; plan/integrate/review without authored objects. Self-authored plans/pass reviews are rejected by default. Children use standard preset for DSH skills. For plan/delivery approval show readable humanConfirmation sentences (never hashes); only a genuine new user message counts.",
+    description: "Stage-gated Manager–Planner–Worker workflow with an Atlas-owned employee/company roster. ALWAYS inspect first. new requires the user-selected persistent main leader in the Workflow Atlas dock or /atlas menu; never choose a leader for the user. The leader selection stays active across runs until the user changes or clears it and injects its role context into the main conversation. Company is an optional team preset supplying team seats, candidates and budgets; it does not bind the leader. Built-in employees are generic duty profiles with advisory recommendedSkills metadata only; they never bind a skill. After classify, stop for the user to confirm Planner, Worker and independent Reviewer employees and skills in the dock; no child spawns before confirmation. Only skills the user confirms are loaded. Ops: inspect, brief, preview_brief, confirm_brief, classify, archive, plan, integrate, review, dispatch, accept_work, return_work, deliver, approve_plan, reject_plan, approve_delivery, retrospective, request_change, abort_plan_review, new, save_employee, save_company, delete_employee, delete_company. save_employee accepts optional recommendedSkills[] and route{provider,model,effort}; save_company accepts optional budget{maxAgents,maxWorkers}. archive with {run,expectedRevision,reason} hides an obsolete run from the Dock while retaining it in history. Company budgets override global limits for that run. An assigned employee default route is used after explicit lane.assign/config.roles overrides and before the global route. Inside a run never use generic subagent tools; plan/integrate/review without authored objects. Self-authored plans/pass reviews are rejected by default. Children use standard preset for DSH skills. For plan/delivery approval show readable humanConfirmation sentences (never hashes); only a genuine new user message counts.",
     parameters: {
       type: 'object', properties: {
         op: { type: 'string', enum: ['inspect', 'new', 'brief', 'preview_brief', 'confirm_brief', 'classify', 'plan', 'integrate', 'review', 'dispatch', 'accept_work', 'return_work', 'deliver', 'approve_plan', 'reject_plan', 'approve_delivery', 'retrospective', 'request_change', 'abort_plan_review', 'archive', 'save_employee', 'save_company', 'delete_employee', 'delete_company'] },
@@ -616,7 +639,7 @@ export function apply(ctx, rawConfig = {}) {
         acceptance: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'string' } }, evidence: { type: 'array', items: { type: 'string' } }, outOfScope: { type: 'array', items: { type: 'string' } },
         tier: { type: 'string', enum: ['full', 'light'] },
         lanes: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, role: { type: 'string', enum: ['frontend', 'backend', 'module', 'lead'] }, scope: { type: 'array', items: { type: 'string' } }, assign: { type: 'object', properties: { provider: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' } } } }, required: ['id', 'role', 'scope'] } },
-        employee: { type: 'object', description: 'For save_employee: {id,name,description,instructions,skills[],route?{provider,model,effort?}}.' },
+        employee: { type: 'object', description: 'For save_employee: {id,name,description,instructions,skills[],recommendedSkills?[],route?{provider,model,effort?}}.' },
         company: { type: 'object', description: 'For save_company: {id,name,description,leader,employees[],seats{},budget?{maxAgents?,maxWorkers?}}.' },
         employeeId: { type: 'string' }, companyId: { type: 'string' },
         laneId: { type: 'string' }, plan: { type: 'object' }, review: { type: 'object' }, revise: { type: 'boolean' },
@@ -639,7 +662,7 @@ export function apply(ctx, rawConfig = {}) {
         const op = args?.op;
         if (op === 'inspect') {
           if (args.run !== undefined) return plain({ ok: true, ...publicRun(getRun(args.run), exec) });
-          const inspectedRuns = publicList(exec); const inspectedLeader = getLeaderSelection(rootOf(exec.agent) ?? exec.agent.id); return plain({ ok: true, runs: inspectedRuns, leaderSelection: inspectedLeader, configuredRoute: config.route ? { provider: config.route.provider, model: config.route.model } : null, provider: pickProvider() || null, budget: { maxAgents: childBudget(), maxWorkers: config.maxWorkers ?? 6 }, childPreset: config.childPreset, organization: { companies: organization.listCompanies().map(c => ({ id: c.id, name: c.name, leader: c.leader, employees: c.employees.length, budget: c.budget ?? null, source: c.source })), employees: organization.listEmployees().map(e => ({ id: e.id, name: e.name, skills: e.skills, route: e.route ?? null, source: e.source })) }, authoredFallback: config.allowAuthored === true, next: inspectedRuns.length ? 'Pass op + run + expectedRevision to continue; inspect a run for state.' : inspectedLeader ? 'The user has selected main leader ' + inspectedLeader.leaderId + ' for this conversation. Call op "new" with a title when ready; do not ask them to choose a leader again.' : 'Ask the user to choose a main leader in the Workflow Atlas dock or /atlas menu, then call op "new" with a title.' });
+          const inspectedRuns = publicList(exec); const inspectedLeader = getLeaderSelection(rootOf(exec.agent) ?? exec.agent.id); return plain({ ok: true, runs: inspectedRuns, leaderSelection: inspectedLeader, configuredRoute: config.route ? { provider: config.route.provider, model: config.route.model } : null, provider: pickProvider() || null, budget: { maxAgents: childBudget(), maxWorkers: config.maxWorkers ?? 6 }, childPreset: config.childPreset, organization: { companies: organization.listCompanies().map(c => ({ id: c.id, name: c.name, description: c.description, leader: c.leader, employees: c.employees.length, budget: c.budget ?? null, source: c.source })), employees: organization.listEmployees().map(e => ({ id: e.id, name: e.name, description: e.description, skills: e.skills, recommendedSkills: [...(e.recommendedSkills ?? [])], route: e.route ?? null, source: e.source })) }, authoredFallback: config.allowAuthored === true, next: inspectedRuns.length ? 'Pass op + run + expectedRevision to continue; inspect a run for state.' : inspectedLeader ? 'The user has selected main leader ' + inspectedLeader.leaderId + ' for this conversation. Call op "new" with a title when ready; do not ask them to choose a leader again.' : 'Ask the user to choose a main leader in the Workflow Atlas dock or /atlas menu, then call op "new" with a title.' });
         }
         if (op === 'save_employee') return plain({ ok: true, employee: organization.saveEmployee(args.employee) });
         if (op === 'save_company') return plain({ ok: true, company: organization.saveCompany(args.company) });
@@ -682,7 +705,7 @@ export function apply(ctx, rawConfig = {}) {
           case 'classify': {
             const lanes = (args.lanes ?? []).map(l => ({ ...l }));
             A.classify(run, { tier: args.tier, lanes, expected: args.expectedRevision });
-            proposeStaffing(run);
+            await proposeStaffing(run, exec.agent);
             break;
           }
           case 'plan': {

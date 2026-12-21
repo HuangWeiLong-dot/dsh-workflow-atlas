@@ -54,9 +54,23 @@ One top-level slash command opens a searchable, localized menu containing Atlas 
 
 Employees and companies live in the plugin's own `<dataDir>/organization.json` (`dataDir` defaults to `$DSH_HOME/workflow-atlas`). Built-in entries are generic templates that require no third-party skill pack.
 
-- **Built-in employees** (`src/roles.js`): `tech-lead`, `planner`, `frontend-developer`, `backend-architect`, `software-engineer`, `code-reviewer`, `ui-designer`, `test-automation-engineer`, `devops-automator`.
-- **Built-in companies** (`src/organization.js`): `general-delivery` (full general team, budget 16 agents / 6 workers) and `lean-pair` (small delivery pair, budget 8 agents / 2 workers).
-- **Custom employees**: `id`, `name`, `description`, `instructions`, recommended `skills`, and optional default `route: {provider, model, effort?}`.
+- **Built-in employees** (`src/roles.js`): 33 read-only duty profiles — the 9 original profiles (`tech-lead`, `planner`, `frontend-developer`, `backend-architect`, `software-engineer`, `code-reviewer`, `ui-designer`, `test-automation-engineer`, `devops-automator`) plus 24 added profiles:
+  - Product, delivery & design: `product-manager`, `project-manager`, `technical-writer`, `qa-lead`, `ux-researcher`, `brand-designer`, `research-synthesist`, `localization-specialist`.
+  - Engineering & data: `security-engineer`, `mobile-developer`, `data-engineer`, `ml-engineer`, `platform-engineer`, `solutions-architect`, `analytics-engineer`.
+  - Business, go-to-market & support: `growth-marketer`, `content-strategist`, `support-lead`, `finance-analyst`, `legal-counsel`, `recruiter`, `chief-of-staff`, `sales-strategist`, `operations-manager`.
+- **Advisory recommendations**: every built-in duty profile has a read-only `recommendedSkills` list (possibly empty) of up to 32 names drawn from relevant entries in the DSH Agency skills catalog. These are hints, not bound capabilities: built-in `skills` is always `[]`, and `recommendedSkills` is never injected into a role prompt, automatically bound, or loaded. A recommended skill that is not installed locally is shown as missing and is not offered as a staffing default; a skill being installed does not load it either.
+- **Built-in companies** (`src/organization.js`): 6 read-only team presets covering all 33 profiles. Member counts are roster sizes; budgets are per-run caps and can be smaller than the roster.
+
+  | id | Name | Preset leader | Members | `maxAgents` / `maxWorkers` |
+  |---|---|---|---:|---|
+  | `general-delivery` | General Delivery Team | `tech-lead` | 9 | 16 / 6 |
+  | `lean-pair` | Lean Delivery Pair | `tech-lead` | 4 | 8 / 2 |
+  | `full-product-org` | Full Product Org | `tech-lead` | 21 | 24 / 8 |
+  | `ai-platform-team` | AI Platform Team | `solutions-architect` | 14 | 20 / 8 |
+  | `growth-marketing-team` | Growth Marketing Team | `growth-marketer` | 13 | 14 / 6 |
+  | `enterprise-delivery` | Enterprise Delivery Team | `project-manager` | 23 | 18 / 6 |
+
+- **Custom employees**: `id`, `name`, `description`, `instructions`, explicitly bound `skills` (up to 32 names you intend the employee to use), optional advisory `recommendedSkills` (up to 32 hints, may be empty, never copied into `skills`), and optional default `route: {provider, model, effort?}`.
 - **Custom companies**: `id`, `name`, `description`, `leader`, member `employees`, default `seats` (`planner`, `lead`, `reviewer`, `frontend`, `backend`, `module`), and optional `budget: {maxAgents?, maxWorkers?}` (integers 1–100).
 - Built-ins are read-only templates; custom records are editable/deletable. Employees referenced by a company cannot be deleted until removed from that company.
 
@@ -64,11 +78,13 @@ Manage them through the `workflow_atlas` tool ops:
 
 ```json
 // op: save_employee
-{ "employee": { "id": "acme-builder", "name": "Acme Builder", "description": "House builder", "instructions": "Build with Acme patterns.", "skills": ["acme-guide"] } }
+{ "employee": { "id": "acme-builder", "name": "Acme Builder", "description": "House builder", "instructions": "Build with Acme patterns.", "skills": ["acme-guide"], "recommendedSkills": ["acme-skill"] } }
 
 // op: save_company
-{ "company": { "id": "acme-team", "name": "Acme Team", "leader": "acme-lead", "employees": ["acme-lead", "acme-builder", "acme-reviewer"], "seats": { "planner": "acme-builder", "lead": "acme-builder", "reviewer": "acme-reviewer", "frontend": "acme-builder", "backend": "acme-builder", "module": "acme-builder" } } }
+{ "company": { "id": "acme-team", "name": "Acme Team", "leader": "acme-lead", "employees": ["acme-lead", "acme-builder", "acme-reviewer"], "seats": { "planner": "acme-builder", "lead": "acme-builder", "reviewer": "acme-reviewer", "frontend": "acme-builder", "backend": "acme-builder", "module": "acme-builder" }, "budget": { "maxAgents": 8, "maxWorkers": 2 } } }
 ```
+
+In the employee example, `skills` is the explicit binding list and `recommendedSkills` is separate advisory metadata: recommending `acme-skill` neither binds nor installs or loads it. `acme-lead` and `acme-reviewer` are illustrative custom employee ids; save those employees before the company that references them.
 
 Other ops: `delete_employee` (`employeeId`), `delete_company` (`companyId`). The same operations power the built-in management page through `POST /workflow-atlas/employee`, `/workflow-atlas/company`, `/employee/delete`, `/company/delete`.
 
@@ -77,7 +93,7 @@ Other ops: `delete_employee` (`employeeId`), `delete_company` (`companyId`). The
 Open **Settings → Workflow Atlas 团队 / Workflow Atlas teams**. The plugin registers its own `settings.section` entry (`workflow-atlas-settings`), so this is a real first-class DSH settings page, not a separate web app. It also registers a matching `settings.section.icon` using Atlas's four-lane brand glyph, so the Settings navigation item has its own icon instead of DSH's default settings glyph; the shell owns the button, label and active-state wrapper.
 
 - **Companies tab**: lists built-in and custom companies with description, default team leader, members, default seats and run cost limits. Built-ins can be duplicated into custom entries but not edited/deleted. Custom companies can be created, edited and deleted; the editor manages name, description, member checkboxes, default team leader, the six default seat mappings and optional `maxAgents` / `maxWorkers`. The company's `leader` field is only a team-default/fallback for seats; the conversation Main Leader is selected independently.
-- **Employees tab**: lists every employee with id, description, recommended skill tags and optional default model route. Built-ins are read-only; custom employees can be created, edited and deleted. The editor manages id/name/description/instructions, recommended skills chosen from the installed DSH skill catalog, and optional provider/model/reasoning-effort.
+- **Employees tab**: lists every employee with id, description, explicitly bound skill tags (if any), and optional default model route. Built-ins are read-only and show their `recommendedSkills` as separate read-only advisory tags, marked when a name is not installed or not model-invocable on this machine. Custom employees can be created, edited and deleted. The editor manages id/name/description/instructions, optional bound `skills` selected with checkboxes from the locally installed, model-invocable DSH skills, and optional provider/model/reasoning-effort. Advisory `recommendedSkills` on an edited employee are displayed for reference only: they are never added automatically to the draft or the saved payload, and nothing is loaded. To bind a skill, tick its installed checkbox explicitly; the advisory section is not a capability claim.
 - **Runs tab**: read-only audit history from `GET /workflow-atlas/history?limit=…`, newest first. Each expandable run shows optional company preset, main leader, revision, effective agent/worker limits, the **user-confirmed staffing** (Planner, Worker and independent Reviewer with skills per lane), **actual spawned children** (kind, lane, employee, skills, model route, preset, start/finish/stop/progress report), human decision records with message sequence numbers, and flagged `staffingIssues` whenever an actual child differs from the confirmed seat or was spawned without a confirmed assignment.
 - **Export / Import JSON**: `GET /workflow-atlas/organization/export` returns `{format:"workflow-atlas-organization",version:1,exportedAt,employees:[…],companies:[…]}` containing only custom entries. The import panel accepts pasted JSON, validates every employee and company before committing, and offers `merge` (any custom ID conflict rejects the whole import) or `replace` (replaces all custom entries; built-in templates remain available). Failures never partially update memory/disk. Every `saveAtomic` write keeps the previous `organization.json.last` as a one-version local backup; the import panel reports whether it exists. Exported JSON is the portable backup/restore format.
 - CRUD calls the plugin's own HTTP bridge and updates only Atlas-owned data. Errors from validation or dependencies (for example deleting an employee still used by a company) are shown inline.
@@ -98,7 +114,7 @@ Employee creation does not ask the user to recall local capabilities. `GET /work
 
 The new-employee editor shows this auto-read summary, offers provider → model → reasoning-effort dropdowns populated from the catalog, explains the machine default and has a **Use machine default** button. Existing routes whose provider/model is temporarily unavailable remain selected with an “unavailable” option instead of being silently lost. If the catalog cannot be read, the editor reports the reason and falls back to manual provider/model/effort fields. Skill pickers intentionally show **only the Skill name**: no description, source, workspace label or hover detail is rendered there, avoiding text overlap in the narrow check grid. The same name-only treatment applies to the staffing Skill picker.
 
-Skills are not bundled or guessed. Children use the `standard` preset for DSH's real `skill` tool/catalog; selections in the UI are populated from installed DSH skills (`installedSkills`), plus each employee's recommended skills. If a selected skill is missing at runtime the child must report the gap honestly.
+Skills are not bundled or guessed. Children use the `standard` preset for DSH's real `skill` tool/catalog; selections in the UI come from locally installed DSH skills (`installedSkills`) that are model-invocable, plus advisory `recommendedSkills` labels. Advisory names are hints only, not a claim that a skill exists, is loadable by a child, or grants a tool. Recommendations not installed or not model-invocable here stay visible as missing/unavailable but cannot be selected as defaults. Any selected or explicitly bound skill still has to be loaded through DSH's real skill mechanism; if it is missing or unusable at runtime the child must report the gap honestly.
 
 ### 2. Main leader chosen by the user
 
@@ -106,13 +122,13 @@ The dock stays mounted above the composer even when there is no run. Expand it a
 
 The user's choice is submitted to `POST /workflow-atlas/leader` with `{sessionId, leaderId, companyId?}`. It is persisted per conversation in `<dataDir>/leader-selections.json`; it is **not consumed by `new`**, remains active across multiple runs and plugin reloads, and is replaced only when the user selects another leader. `POST /workflow-atlas/leader/clear` with `{sessionId}` clears it (the Dock exposes a **Clear leader** button, and `/atlas` has a clear-leader subcommand).
 
-Selecting a leader immediately registers session-scoped role context: a `systemPrompt.context` provider for the root conversation reads the current selection at every model step and injects the employee's name, instructions, recommended Skills, optional company preset, and the rule that staffing must be confirmed by the user. It is not injected into Atlas child agents. Clearing the selection removes that context on the next step.
+Selecting a leader immediately registers session-scoped role context: a `systemPrompt.context` provider for the root conversation reads the current selection at every model step and injects the employee's name and `instructions`, optional company preset and the rule that staffing must be confirmed by the user. It is not injected into Atlas child agents. `recommendedSkills` are never injected; only a nonempty explicitly bound `skills` list produces the existing advisory load prompt (“load them with the skill tool when relevant and available; report gaps”). Built-in leaders have `skills: []`, so they produce duty instructions only. Clearing the selection removes that context on the next step. Saving a main leader selection does not confirm staffing or load any skill.
 
 `workflow_atlas new` requires the current persistent user selection. It returns the run bound to that leader plus `leaderAssignment` (`id`, `name`, `instructions`). A single selected leader can own multiple runs. Atlas never auto-selects a leader for `new`; if none is selected it asks the user to choose one.
 
 ### 3. Staffing confirmation gate
 
-After `classify`, the run gets a `staffing` proposal built from the optional company seats or from generic defaults, with each employee's recommended skills. Its status is `pending`; `plan`, `integrate`, `review` and `dispatch` refuse to spawn any child until the user confirms it.
+After `classify`, the run gets a pending `staffing` proposal built from the optional company seats or from generic defaults. Each seat's skill draft is resolved independently: a nonempty explicitly bound `employee.skills` list takes precedence; otherwise Atlas uses only that employee's `recommendedSkills` that are both installed and model-invocable on this machine. Uninstalled or non-invocable recommendations are not offered as defaults. Resolving suggestions only fills a cancelable draft — it does not bind, persist, approve, or load anything. The proposal's status is `pending`; `plan`, `integrate`, `review` and `dispatch` refuse to spawn any child until the user confirms it.
 
 The dock automatically expands an interactive **Confirm the team** panel for a pending staffing proposal. For every lane it shows:
 
@@ -120,7 +136,7 @@ The dock automatically expands an interactive **Confirm the team** panel for a p
 - **Worker** employee selector and independent Skills list (Planner and Worker may be the same employee);
 - **Independent Reviewer** employee selector and Skills list (Reviewer is excluded from both Planner and Worker choices).
 
-With a Company preset, candidates are that company's roster. With no Company preset, all Atlas employees are available. Defaults for a preset come from `seats`; without a preset Atlas picks generic built-ins (for example `planner` → `frontend-developer`/`backend-architect`/`software-engineer`, with `code-reviewer` as reviewer).
+With a Company preset, candidates are that company's roster. With no Company preset, all Atlas employees are available. Defaults for a preset come from `seats`; without a preset Atlas picks generic defaults (for example `planner` → `frontend-developer`/`backend-architect`/`software-engineer`, with `code-reviewer` as reviewer). These are only starting selections. In each seat's skill picker, installed recommended skills are prechecked and can be deselected; other locally installed, model-invocable skills can be ticked manually. Missing advisory names stay visible but disabled and never enter the draft. Changing an employee resets that seat to their own draft defaults, and the user can edit every seat before confirming.
 
 On confirm, the user's choices are persisted as `run.staffing.assignments`: `{ plannerEmployeeId, plannerSkills, workerEmployeeId, workerSkills, reviewerEmployeeId, reviewerSkills }` for each lane, with `confirmedBy: "user"` and a new revision. The handler rejects stale/missing employees and rejects using the same employee as Reviewer and Planner or Worker of one lane. Confirmation is available only before any child has started. Old persisted runs with the former `{employeeId, skills, reviewer...}` shape are normalized on read (the old implementer maps to both Planner and Worker).
 
@@ -208,7 +224,7 @@ The plugin's `organization.json` is created only when a custom employee/company 
 
 Native DSH menu styling (surface, radius, elevation, 13px type) with neutral labels and subtle status colors. Sections:
 
-- **Idle**: main-leader selector over all employees, optional Company preset selector (`No company — all employees`), selected employee description and recommended skills, explicit confirm button, a **Clear leader** button for an existing persistent selection, and a short hint explaining that the company preset does not bind the leader.
+- **Idle**: main-leader selector over all employees, optional Company preset selector (`No company — all employees`), selected employee description, explicit confirm button, a **Clear leader** button for an existing persistent selection, and a short hint explaining that the company preset does not bind the leader. A built-in leader's `recommendedSkills` appear as read-only advisory chips, marked when a name is missing or not model-invocable locally; they are not loaded or bound. A nonempty explicitly bound `leader.skills` list keeps its existing display. Choosing or confirming a leader only saves the conversation's main leader selection; staffing still requires separate confirmation.
 - **Planning staffing pending**: auto-open “Confirm the team” form with separate Planner, Worker and independent Reviewer selectors plus their own skill checklists for every lane; confirm button.
 - **Executing / approvals / done**: compact run summary, lanes, child budget, readable approval sentence with Copy/Insert.
 - **Dock actions (both idle and active)**: a gear button opens the Atlas settings section, using the live DSH settings shell section opener when available and a native-styled frame-wide fallback dialog otherwise; a refresh button uses a clean circular-arrow icon, spins and is disabled for at least 650 ms on a manual refresh so even a fast response has visible feedback.
@@ -231,5 +247,6 @@ State-machine smoke tests, Host adapter tests (auto harness covers legacy flow, 
 
 - Automated tests cover the complete adapter state transitions with fake subagents; a live end-to-end human-gated run with real `standard` preset children and real DSH skills has not yet been executed.
 - The management page and Dock are tested through component-render tests and the HTTP bridge through handler integration tests; a fully live end-to-end run with real human clicks and real `standard` preset children is still pending.
-- Built-in employees are generic expertise profiles, not persistent humans. Each child is a fresh agent instance; skills relying on unavailable shell/edit tools must report limitations.
+- Built-in employees are generic duty profiles, not persistent humans or bundled third-party skill packs. Each child is a fresh agent instance; skills relying on unavailable shell/edit tools must report limitations.
+- Recommended skills are advisory names only. They never grant tools, bind skills, confirm staffing, or load a skill automatically; the catalog can change between installations. Only installed, model-invocable recommendations are offered as cancelable defaults, explicitly bound skills take precedence, and the user can choose other installed skills. Even a confirmed selection must still be loaded at runtime and its failure reported honestly.
 - The gate is cooperative host logic, not an OS sandbox. A full review of route authentication/CSRF for the local HTTP write bridge is still advisable before exposing it beyond loopback.

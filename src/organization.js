@@ -69,11 +69,17 @@ const makeEmployee = input => {
   const id = slug(input.id, 'employee.id');
   if (Object.hasOwn(BUILTIN_ROLES, id)) throw new Error(`Built-in employee "${id}" is read-only; use a new custom id`);
   const employeeRoute = route(input.route);
+  // Recommended skills are advisory metadata only. They never bind or load a skill.
+  if (input.recommendedSkills !== undefined && (!Array.isArray(input.recommendedSkills) || input.recommendedSkills.length > 32)) {
+    throw new Error('employee.recommendedSkills must be an array of at most 32 names');
+  }
+  const recommended = input.recommendedSkills === undefined ? undefined : skills(input.recommendedSkills);
   return {
     id, name: text(input.name, 'employee.name', 120),
     description: text(input.description, 'employee.description', 1000, false),
     instructions: text(input.instructions, 'employee.instructions', MAX_TEXT),
     skills: skills(input.skills), ...(employeeRoute ? { route: employeeRoute } : {}), source: 'custom',
+    ...(input.recommendedSkills !== undefined ? { recommendedSkills: recommended } : {}),
   };
 };
 const makeCompany = (input, all) => {
@@ -102,11 +108,12 @@ const makeCompany = (input, all) => {
     leader, employees: roster, seats, ...(companyBudget ? { budget: companyBudget } : {}), source: 'custom',
   };
 };
-const employeeOut = next => ({ ...next, skills: [...next.skills], ...(next.route ? { route: { ...next.route } } : {}) });
+const employeeOut = next => ({ ...next, skills: [...next.skills], ...(next.recommendedSkills ? { recommendedSkills: [...next.recommendedSkills] } : {}), ...(next.route ? { route: { ...next.route } } : {}) });
 const companyOut = next => ({ ...next, employees: [...next.employees], seats: { ...next.seats }, ...(next.budget ? { budget: { ...next.budget } } : {}) });
 
 const builtin = () => Object.fromEntries(Object.entries(BUILTIN_ROLES).map(([id, role]) => [id, {
-  id, name: role.name, description: `${role.name} built-in duty profile`, instructions: role.instructions, skills: [], source: 'builtin',
+  id, name: role.name, description: role.description, instructions: role.instructions, skills: [], source: 'builtin',
+  recommendedSkills: [...role.recommendedSkills],
 }]));
 
 export const BUILTIN_COMPANIES = Object.freeze({
@@ -125,6 +132,38 @@ export const BUILTIN_COMPANIES = Object.freeze({
     employees: ['tech-lead', 'software-engineer', 'planner', 'code-reviewer'],
     seats: { planner: 'software-engineer', lead: 'software-engineer', reviewer: 'code-reviewer', frontend: 'software-engineer', backend: 'software-engineer', module: 'software-engineer' },
     budget: { maxAgents: 8, maxWorkers: 2 },
+  }),
+  'full-product-org': Object.freeze({
+    id: 'full-product-org', name: 'Full Product Org', source: 'builtin',
+    description: 'Cross-functional product organization covering discovery, design, engineering, quality, launch and customer feedback.',
+    leader: 'tech-lead',
+    employees: ['tech-lead', 'product-manager', 'project-manager', 'ux-researcher', 'ui-designer', 'brand-designer', 'planner', 'software-engineer', 'frontend-developer', 'backend-architect', 'mobile-developer', 'devops-automator', 'test-automation-engineer', 'qa-lead', 'code-reviewer', 'technical-writer', 'growth-marketer', 'content-strategist', 'support-lead', 'analytics-engineer', 'security-engineer'],
+    seats: { planner: 'planner', lead: 'tech-lead', reviewer: 'code-reviewer', frontend: 'frontend-developer', backend: 'backend-architect', module: 'software-engineer' },
+    budget: { maxAgents: 24, maxWorkers: 8 },
+  }),
+  'ai-platform-team': Object.freeze({
+    id: 'ai-platform-team', name: 'AI Platform Team', source: 'builtin',
+    description: 'Builds and operates AI and data platforms: model pipelines, evaluation, backend services, security and reliable infrastructure.',
+    leader: 'solutions-architect',
+    employees: ['solutions-architect', 'ml-engineer', 'data-engineer', 'analytics-engineer', 'platform-engineer', 'backend-architect', 'software-engineer', 'frontend-developer', 'devops-automator', 'security-engineer', 'test-automation-engineer', 'qa-lead', 'code-reviewer', 'technical-writer'],
+    seats: { planner: 'solutions-architect', lead: 'solutions-architect', reviewer: 'code-reviewer', frontend: 'frontend-developer', backend: 'backend-architect', module: 'software-engineer' },
+    budget: { maxAgents: 20, maxWorkers: 8 },
+  }),
+  'growth-marketing-team': Object.freeze({
+    id: 'growth-marketing-team', name: 'Growth Marketing Team', source: 'builtin',
+    description: 'Plans and runs measurable growth campaigns: audience research, content, acquisition experiments and performance reporting.',
+    leader: 'growth-marketer',
+    employees: ['growth-marketer', 'content-strategist', 'brand-designer', 'ui-designer', 'ux-researcher', 'research-synthesist', 'product-manager', 'project-manager', 'analytics-engineer', 'data-engineer', 'support-lead', 'technical-writer', 'localization-specialist'],
+    seats: { planner: 'growth-marketer', lead: 'growth-marketer', reviewer: 'ux-researcher', frontend: 'ui-designer', backend: 'analytics-engineer', module: 'content-strategist' },
+    budget: { maxAgents: 14, maxWorkers: 6 },
+  }),
+  'enterprise-delivery': Object.freeze({
+    id: 'enterprise-delivery', name: 'Enterprise Delivery Team', source: 'builtin',
+    description: 'Delivers multi-stakeholder engagements with architecture, security, legal, finance and operations oversight alongside engineering.',
+    leader: 'project-manager',
+    employees: ['project-manager', 'chief-of-staff', 'solutions-architect', 'product-manager', 'technical-writer', 'security-engineer', 'backend-architect', 'frontend-developer', 'software-engineer', 'platform-engineer', 'devops-automator', 'data-engineer', 'qa-lead', 'test-automation-engineer', 'code-reviewer', 'finance-analyst', 'legal-counsel', 'operations-manager', 'sales-strategist', 'support-lead', 'recruiter', 'planner', 'tech-lead'],
+    seats: { planner: 'solutions-architect', lead: 'tech-lead', reviewer: 'code-reviewer', frontend: 'frontend-developer', backend: 'backend-architect', module: 'software-engineer' },
+    budget: { maxAgents: 18, maxWorkers: 6 },
   }),
 });
 
@@ -145,7 +184,7 @@ export function createOrganization(file) {
 
   return {
     file,
-    listEmployees: () => Object.values(employees()).map(e => ({ ...e, skills: [...(e.skills ?? [])], ...(e.route ? { route: { ...e.route } } : {}) })),
+    listEmployees: () => Object.values(employees()).map(e => ({ ...e, skills: [...(e.skills ?? [])], ...(e.recommendedSkills ? { recommendedSkills: [...e.recommendedSkills] } : {}), ...(e.route ? { route: { ...e.route } } : {}) })),
     listCompanies: () => Object.values(companies()).map(c => ({ ...c, employees: [...c.employees], seats: { ...c.seats }, ...(c.budget ? { budget: { ...c.budget } } : {}) })),
     getEmployee: employee,
     getCompany,
@@ -202,7 +241,7 @@ export function createOrganization(file) {
       if (!stored.companies[id]) throw new Error(`Unknown custom company: ${id}`);
       delete stored.companies[id]; persist(); return { id };
     },
-    assignDefaults(companyId, lanes) {
+    assignDefaults(companyId, lanes, resolveSkills = employee => [...(employee.skills ?? [])]) {
       const company = companyId ? getCompany(companyId) : null;
       if (companyId && !company) throw new Error(`Unknown company: ${companyId}`);
       const all = employees();
@@ -237,9 +276,9 @@ export function createOrganization(file) {
           reviewer = all[alternative];
         }
         assignments[lane.id] = {
-          plannerEmployeeId: plannerId, plannerSkills: [...(planner.skills ?? [])],
-          workerEmployeeId: workerId, workerSkills: [...(worker.skills ?? [])],
-          reviewerEmployeeId: reviewerId, reviewerSkills: [...(reviewer.skills ?? [])],
+          plannerEmployeeId: plannerId, plannerSkills: [...(resolveSkills(planner) ?? [])],
+          workerEmployeeId: workerId, workerSkills: [...(resolveSkills(worker) ?? [])],
+          reviewerEmployeeId: reviewerId, reviewerSkills: [...(resolveSkills(reviewer) ?? [])],
         };
       }
       return assignments;
