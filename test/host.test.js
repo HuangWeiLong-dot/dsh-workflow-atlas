@@ -12,6 +12,7 @@ function makeHost(options = {}) {
   mkdirSync(workspace, { recursive: true });
   const tools = new Map();
   const guards = [];
+  const eventListeners = new Map();
   let webHandler = null;
   const subagentService = options.subagents ?? { rootOf: a => a, getProvider: () => null };
   const agent = {
@@ -32,6 +33,16 @@ function makeHost(options = {}) {
       return undefined;
     },
     effect() {},
+    on(name, listener) {
+      if (!eventListeners.has(name)) eventListeners.set(name, new Set());
+      eventListeners.get(name).add(listener);
+      return () => eventListeners.get(name)?.delete(listener);
+    },
+    emit(name, info) {
+      for (const listener of [...(eventListeners.get(name) ?? [])]) {
+        try { listener(info); } catch { /* test listener isolation */ }
+      }
+    },
     inject(deps, callback) {
       if (!deps.includes('webServer')) return;
       callback({
@@ -67,7 +78,7 @@ function makeHost(options = {}) {
     await webHandler(req, res);
     return { status, body: payload ? JSON.parse(payload) : null };
   };
-  return { dir, workspace, api, tools, guards, agent, call, userSays, http };
+  return { dir, workspace, api, tools, guards, agent, call, userSays, http, emit: (name, info) => ctx.emit(name, info) };
 }
 
 async function toClassified(h, title = 'test run', lanes = [{ id: 'ui', role: 'frontend', scope: ['src/app.js'] }], tier = 'light') {
@@ -101,6 +112,55 @@ function fakeSubagents(starts) {
         dispose: async () => {},
       };
     },
+  };
+}
+
+function scriptedSubagents({ initialPlanner, followupPlanner, initialReviewer, followupReviewer }) {
+  const starts = [];
+  const messages = [];
+  const children = new Map();
+  let emitEvent = null;
+  let runSequence = 0;
+  const asOutput = payload => ({ output: [{ type: 'text', text: JSON.stringify(payload) }], stopReason: 'completed' });
+  const kindOf = spec => spec.label.startsWith('atlas-planner') ? 'planner' : spec.label.startsWith('atlas-reviewer') ? 'reviewer' : 'worker';
+  const service = {
+    rootOf: a => a,
+    getProvider: () => 'spawn',
+    setEventSink(sink) { emitEvent = sink; },
+    async startActivation(spec) {
+      const kind = kindOf(spec);
+      const laneId = typeof spec.label === 'string' && spec.label.includes(':') ? spec.label.slice(spec.label.indexOf(':') + 1) : null;
+      starts.push({ kind, laneId, childId: spec.childId, prompt: spec.prompt?.[0]?.text });
+      const info = { kind, laneId, replies: 0 };
+      children.set(spec.childId, info);
+      const payload = kind === 'planner' ? initialPlanner(spec, info) : kind === 'reviewer' ? initialReviewer(spec, info) : {};
+      return { childId: spec.childId, name: spec.name, result: Promise.resolve(asOutput(payload)), dispose: async () => {} };
+    },
+    async sendMessage(sender, targetId, content, { signal }) {
+      signal.throwIfAborted();
+      const info = children.get(targetId);
+      assert.ok(info, 'message targets a child started by this fake service');
+      const prompt = content.filter(part => part.type === 'text').map(part => part.text).join('\n');
+      messages.push({ childId: targetId, kind: info.kind, laneId: info.laneId, prompt });
+      info.replies++;
+      const payload = info.kind === 'planner'
+        ? followupPlanner(prompt, info)
+        : info.kind === 'reviewer'
+          ? followupReviewer(prompt, info)
+          : {};
+      const runId = `run-${++runSequence}`;
+      const base = { id: targetId, runId, parentSessionId: sender.id, provider: 'spawn', local: true };
+      setTimeout(() => {
+        emitEvent?.('subagent/start', base);
+        emitEvent?.('subagent/end', { ...base, stopReason: 'completed', lastAssistantMessage: asOutput(payload).output });
+      }, 0);
+      return `message-${messages.length}`;
+    },
+    interrupt() {},
+  };
+  return {
+    service, starts, messages,
+    attach(host) { service.setEventSink((name, info) => host.emit(name, info)); },
   };
 }
 
@@ -602,26 +662,15 @@ test('rollback keeps failed validation and failed child starts out of the revisi
   } finally { rmSync(h.dir, { recursive: true, force: true }); }
 });
 
-test('started child attempts stay charged after output rollback and plugin reload', async () => {
-  const starts = [];
-  const subagents = {
-    rootOf: a => a,
-    getProvider: () => 'spawn',
-    async startActivation(spec) {
-      starts.push(spec.childId);
-      return {
-        childId: spec.childId, name: spec.name,
-        // The child did start and finish, but omitted the required questions[]
-        // array. Its output is rolled back; its spent budget must not be.
-        result: Promise.resolve({
-          output: [], stopReason: 'completed',
-          structured: { summary: 'Invalid planner output', approach: 'none', scope: ['src/app.js'], evidence: [], tests: [] },
-        }),
-        dispose: async () => {},
-      };
-    },
-  };
-  const h = makeHost({ subagents, autoLeader: false, config: { allowAuthored: false, maxAgents: 1 } });
+test('a rejected planner output keeps its child identity; retry and reload reuse the same Planner', async () => {
+  const fake = scriptedSubagents({
+    initialPlanner: () => ({ summary: 'Invalid planner output', approach: 'none', scope: ['src/app.js'], evidence: [], tests: [] }),
+    followupPlanner: () => ({ summary: 'Recovered plan', approach: 'use the existing screen', scope: ['src/app.js'], questions: [], evidence: ['src/app.js'], tests: ['manual check'] }),
+    initialReviewer: () => ({ outcome: 'pass', findings: [], checks: [] }),
+    followupReviewer: () => ({ outcome: 'pass', findings: [], checks: [] }),
+  });
+  const h = makeHost({ subagents: fake.service, autoLeader: false, config: { allowAuthored: false, maxAgents: 1 } });
+  fake.attach(h);
   try {
     h.api.selectLeaderByUser('session-root', { leaderId: 'planner' });
     const { run, r } = await toClassified(h, 'attempt accounting');
@@ -629,28 +678,93 @@ test('started child attempts stay charged after output rollback and plugin reloa
     let failed = await h.call('workflow_atlas', { op: 'plan', run, laneId: 'ui', expectedRevision: before });
     assert.equal(failed.ok, false);
     assert.match(failed.error, /Open questions must be an explicit array/);
-    assert.equal(starts.length, 1);
+    assert.equal(fake.starts.length, 1);
+    const plannerId = fake.starts[0].childId;
     const recorded = h.api.runs.get(run);
-    assert.equal(recorded.revision, before, 'invalid planner output still rolls back the run');
-    assert.equal(recorded.spawns.length, 0, 'rolled-back output is not a phantom spawn record');
+    assert.equal(recorded.revision, before, 'invalid planner output still rolls back workflow state');
+    assert.equal(recorded.spawns.length, 1, 'the child that actually started stays recorded for reuse');
+    assert.equal(recorded.spawns[0].childId, plannerId);
     const inspected = await h.call('workflow_atlas', { op: 'inspect', run });
-    assert.equal(inspected.agents.used, 1, 'the started child attempt consumes budget');
+    assert.equal(inspected.agents.used, 1, 'the started child consumes one child budget slot');
     assert.equal(inspected.agents.running, 0);
-    const attempts = JSON.parse(readFileSync(join(h.dir, 'atlas-data', 'agent-attempts.json'), 'utf8'));
-    assert.equal(attempts.attempts[run], 1);
+    const state = JSON.parse(readFileSync(join(h.dir, 'atlas-data', 'agent-attempts.json'), 'utf8'));
+    assert.equal(state.attempts[run], 1);
+    assert.equal(state.threads[run]['planner:ui'].childId, plannerId);
 
     const reloaded = makeHost({
       dir: h.dir, dataDir: join(h.dir, 'atlas-data'), workspace: h.workspace,
-      subagents, config: { allowAuthored: false, maxAgents: 1 },
+      subagents: fake.service, config: { allowAuthored: false, maxAgents: 1 },
     });
+    fake.attach(reloaded);
     const afterReload = await reloaded.call('workflow_atlas', { op: 'inspect', run });
     assert.equal(afterReload.ok, true, afterReload.error);
-    assert.equal(afterReload.agents.used, 1, 'reload must not forget a rolled-back child attempt');
+    assert.equal(afterReload.agents.used, 1, 'reload restores the same started child');
     assert.equal(afterReload.agents.running, 0);
-    failed = await reloaded.call('workflow_atlas', { op: 'plan', run, laneId: 'ui', expectedRevision: before });
-    assert.equal(failed.ok, false);
-    assert.match(failed.error, /budget reached/);
-    assert.equal(starts.length, 1, 'the persisted attempt prevents a replacement spawn');
+    assert.equal(afterReload.assignments[0].childId, plannerId);
+    const recovered = await reloaded.call('workflow_atlas', { op: 'plan', run, laneId: 'ui', expectedRevision: before });
+    assert.equal(recovered.ok, true, recovered.error);
+    assert.equal(fake.starts.length, 1, 'retry must not create a second Planner child');
+    assert.equal(fake.messages.length, 1);
+    assert.equal(fake.messages[0].childId, plannerId, 'the follow-up goes to the same durable child');
+    assert.match(fake.messages[0].prompt, /Continue in the same Atlas/);
+    assert.equal(recovered.lanes[0].plan.summary, 'Recovered plan');
+    assert.equal(recovered.agents.used, 1, 'reusing the Planner does not spend another child slot');
+    assert.equal(recovered.revision, before + 1);
+  } finally { rmSync(h.dir, { recursive: true, force: true }); }
+});
+
+test('replanning and re-reviewing a lane reuse its dedicated Planner and Reviewer', async () => {
+  const fake = scriptedSubagents({
+    initialPlanner: () => ({ summary: 'Initial plan', approach: 'edit', scope: ['src/app.js'], questions: [], evidence: ['src/app.js'], tests: ['manual check'] }),
+    followupPlanner: () => ({ summary: 'Revised plan', approach: 'edit with an accessible state', scope: ['src/app.js'], questions: [], evidence: ['src/app.js'], tests: ['manual check'] }),
+    initialReviewer: () => ({ outcome: 'changes', findings: ['cover the selected state'], checks: ['scope checked'] }),
+    followupReviewer: () => ({ outcome: 'pass', findings: [], checks: ['previous finding resolved'] }),
+  });
+  const h = makeHost({ subagents: fake.service, config: { allowAuthored: false } });
+  fake.attach(h);
+  try {
+    const { run, r } = await toClassified(h, 'reuse lane agents');
+    let out = await h.call('workflow_atlas', { op: 'plan', run, laneId: 'ui', expectedRevision: r.revision });
+    assert.equal(out.ok, true, out.error);
+    const plannerId = out.assignments[0].childId;
+    out = await h.call('workflow_atlas', { op: 'review', run, laneId: 'ui', expectedRevision: out.revision });
+    assert.equal(out.ok, true, out.error);
+    assert.equal(out.stage, 'branch');
+    assert.equal(out.lanes[0].status, 'changes-requested');
+    const reviewerId = out.assignments[1].childId;
+    assert.notEqual(plannerId, reviewerId);
+    assert.equal(fake.starts.length, 2);
+    assert.equal(fake.messages.length, 0);
+    assert.equal(out.agents.used, 2);
+
+    out = await h.call('workflow_atlas', { op: 'plan', run, laneId: 'ui', expectedRevision: out.revision });
+    assert.equal(out.ok, true, out.error);
+    assert.equal(fake.starts.length, 2, 'revising the plan must not start another Planner');
+    assert.equal(fake.messages.length, 1);
+    assert.equal(fake.messages[0].childId, plannerId);
+    assert.equal(fake.messages[0].kind, 'planner');
+    assert.match(fake.messages[0].prompt, /cover the selected state/);
+    assert.equal(out.lanes[0].planVersion, 2);
+    assert.equal(out.lanes[0].plan.summary, 'Revised plan');
+    assert.equal(out.assignments.length, 2);
+    assert.equal(out.agents.used, 2);
+
+    out = await h.call('workflow_atlas', { op: 'review', run, laneId: 'ui', expectedRevision: out.revision });
+    assert.equal(out.ok, true, out.error);
+    assert.equal(fake.starts.length, 2, 're-reviewing the revised plan must not start another Reviewer');
+    assert.equal(fake.messages.length, 2);
+    assert.equal(fake.messages[1].childId, reviewerId);
+    assert.equal(fake.messages[1].kind, 'reviewer');
+    assert.match(fake.messages[1].prompt, /Revised plan/);
+    assert.equal(out.stage, 'human_plan');
+    assert.equal(out.lanes[0].review.outcome, 'pass');
+    assert.equal(out.assignments.length, 2, 'the run records one Planner and one Reviewer for the lane');
+    assert.equal(out.agents.used, 2, 'reused sessions do not spend extra child budget slots');
+    assert.deepEqual(out.assignments.map(item => item.childId), [plannerId, reviewerId]);
+    const live = h.api.runs.get(run);
+    assert.equal(live.spawns.length, 2);
+    assert.deepEqual(live.spawns.map(spawn => spawn.turns), [2, 2]);
+    assert.equal(h.api.leases.size, 0, 'no child lease remains after both turns settle');
   } finally { rmSync(h.dir, { recursive: true, force: true }); }
 });
 

@@ -28,30 +28,6 @@ const sha256 = value => createHash('sha256').update(value).digest('hex');
 const now = () => new Date().toISOString();
 const display = value => typeof value === 'string' ? value : JSON.stringify(value);
 
-const PLAN_SCHEMA = {
-  type: 'object', additionalProperties: false,
-  required: ['summary', 'scope', 'questions', 'evidence', 'tests'],
-  properties: {
-    summary: { type: 'string' }, approach: { type: 'string' },
-    scope: { type: 'array', items: { type: 'string' } },
-    questions: { type: 'array', items: { type: 'string' } },
-    evidence: { type: 'array', items: { type: 'string' } },
-    tests: { type: 'array', items: { type: 'string' } },
-    contributions: { type: 'array', items: { type: 'string' } },
-    dependencies: { type: 'array', items: { type: 'string' } },
-    contract: { type: 'string' }, risk: { type: 'string' }, cost: { type: 'string' }, acceptance: { type: 'string' },
-  },
-};
-const REVIEW_SCHEMA = {
-  type: 'object', additionalProperties: false,
-  required: ['outcome', 'findings', 'checks'],
-  properties: {
-    outcome: { type: 'string', enum: ['pass', 'changes'] },
-    findings: { type: 'array', items: { type: 'string' } },
-    checks: { type: 'array', items: { type: 'string' } },
-  },
-};
-
 export function apply(ctx, rawConfig = {}) {
   const config = { dataDir: '', provider: '', route: null, roles: {}, timeoutMs: 300000, maxWorkers: 6, maxAgents: 16, allowAuthored: false, childPreset: 'standard', ...rawConfig };
   const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
@@ -67,14 +43,28 @@ export function apply(ctx, rawConfig = {}) {
   } catch { /* first launch or unreadable selections: leader selection starts empty */ }
   const agentAttemptsFile = join(dataDir, 'agent-attempts.json');
   let agentAttempts = Object.create(null);
+  let agentThreads = Object.create(null);
   try {
     const saved = JSON.parse(readFileSync(agentAttemptsFile, 'utf8'));
-    if (saved?.version === 1 && saved.attempts && typeof saved.attempts === 'object' && !Array.isArray(saved.attempts)) {
-      for (const [runId, count] of Object.entries(saved.attempts)) {
-        if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(runId) && Number.isInteger(count) && count >= 0) agentAttempts[runId] = count;
+    if (saved?.version === 1) {
+      if (saved.attempts && typeof saved.attempts === 'object' && !Array.isArray(saved.attempts)) {
+        for (const [runId, count] of Object.entries(saved.attempts)) {
+          if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(runId) && Number.isInteger(count) && count >= 0) agentAttempts[runId] = count;
+        }
+      }
+      if (saved.threads && typeof saved.threads === 'object' && !Array.isArray(saved.threads)) {
+        for (const [runId, entries] of Object.entries(saved.threads)) {
+          if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(runId) || !entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
+          const restored = Object.create(null);
+          for (const identity of Object.values(entries)) {
+            const clean = threadIdentity(identity);
+            if (clean) restored[threadKeyFor(clean.kind, clean.laneId)] = clean;
+          }
+          if (Object.keys(restored).length) agentThreads[runId] = restored;
+        }
       }
     }
-  } catch { /* first launch or unreadable counters: recorded run.spawns is the fallback */ }
+  } catch { /* first launch or unreadable state: recorded run.spawns is the fallback */ }
   const runsDir = join(dataDir, 'runs');
   mkdirSync(runsDir, { recursive: true });
   const ledgerDir = join(dataDir, 'ledger');
@@ -83,8 +73,44 @@ export function apply(ctx, rawConfig = {}) {
   const tools = ctx.get('tools');
   const leases = new Map();      // childId -> lease (active children only)
   const runs = new Map();        // runId -> run record
-  const spawnCounts = new Map(); // runId -> every started child, including failed attempts rolled back from run state
+  const spawnCounts = new Map(); // runId -> every distinct child that actually started, including rolled-back attempts
   let disposed = false;
+
+  function threadKeyFor(kind, laneId) {
+    return (kind === 'planner' || kind === 'reviewer') && typeof laneId === 'string' && laneId ? `${kind}:${laneId}` : null;
+  }
+  function threadIdentity(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    if (typeof value.childId !== 'string' || !/^atlas-(?:planner|reviewer)-[A-Za-z0-9-]{1,80}$/.test(value.childId)) return null;
+    if ((value.kind !== 'planner' && value.kind !== 'reviewer') || typeof value.laneId !== 'string' || !value.laneId) return null;
+    return {
+      childId: value.childId, kind: value.kind, laneId: value.laneId,
+      role: typeof value.role === 'string' ? value.role : value.kind === 'reviewer' ? 'reviewer' : 'planner',
+      agentPreset: typeof value.agentPreset === 'string' ? value.agentPreset : null,
+      employee: typeof value.employee === 'string' ? value.employee : null,
+      employeeSource: typeof value.employeeSource === 'string' ? value.employeeSource : null,
+      employeeDigest: typeof value.employeeDigest === 'string' ? value.employeeDigest : null,
+      skills: Array.isArray(value.skills) ? [...new Set(value.skills.filter(name => typeof name === 'string'))].slice(0, 32) : [],
+      route: value.route && typeof value.route === 'object' && typeof value.route.provider === 'string' && typeof value.route.model === 'string'
+        ? { provider: value.route.provider, model: value.route.model, ...(typeof value.route.effort === 'string' ? { effort: value.route.effort } : {}) }
+        : null,
+      startedAt: typeof value.startedAt === 'string' ? value.startedAt : now(),
+    };
+  }
+  function spawnFromThread(identity) {
+    // The sidecar survives an operation that rolled back its run snapshot, so
+    // the restored record may have no terminal state from that operation. Do
+    // not show it as live before a lease exists; the next follow-up resets this.
+    return { ...identity, skills: [...identity.skills], route: identity.route ? { ...identity.route } : null, finishedAt: null, stopReason: 'unknown', reportDelivered: false, turns: 1 };
+  }
+  function syncRunThreads(run) {
+    const threads = agentThreads[run.id];
+    if (!threads) return;
+    if (!Array.isArray(run.spawns)) run.spawns = [];
+    for (const identity of Object.values(threads)) {
+      if (!run.spawns.some(spawn => spawn.childId === identity.childId)) run.spawns.push(spawnFromThread(identity));
+    }
+  }
 
   // ---- persistence -------------------------------------------------------
   for (const file of readdirSync(runsDir)) {
@@ -98,8 +124,16 @@ export function apply(ctx, rawConfig = {}) {
         if (!Array.isArray(run.spawns)) run.spawns = [];
         if (!Array.isArray(run.reviewRuns)) run.reviewRuns = [];
         runs.set(run.id, run);
-        // Keep charging attempts whose children started but whose outputs were
-        // rejected and rolled back from run.spawns. The sidecar survives reloads.
+        const restoredThreads = agentThreads[run.id] ?? Object.create(null);
+        for (const spawn of [...run.spawns].reverse()) {
+          const key = threadKeyFor(spawn.kind, spawn.laneId);
+          const identity = key && !restoredThreads[key] ? threadIdentity(spawn) : null;
+          if (identity) restoredThreads[key] = identity;
+        }
+        agentThreads[run.id] = restoredThreads;
+        syncRunThreads(run);
+        // Keep charging every distinct started child and rehydrate a lane thread
+        // whose failed call never got a chance to persist run.spawns.
         const counted = Math.max(run.spawns.length, agentAttempts[run.id] ?? 0);
         agentAttempts[run.id] = counted;
         spawnCounts.set(run.id, counted);
@@ -109,10 +143,14 @@ export function apply(ctx, rawConfig = {}) {
   function persist(run) {
     A.saveRun(dataDir, run);
   }
-  function persistAgentAttempt(runId, count) {
-    const attempts = { ...agentAttempts, [runId]: count };
-    A.saveAtomic(agentAttemptsFile, JSON.stringify({ version: 1, attempts }, null, 2) + '\n');
+  function persistAgentState(runId, { attempt, key, identity } = {}) {
+    const attempts = attempt === undefined ? agentAttempts : { ...agentAttempts, [runId]: attempt };
+    const threads = key && identity
+      ? { ...agentThreads, [runId]: { ...(agentThreads[runId] ?? {}), [key]: identity } }
+      : agentThreads;
+    A.saveAtomic(agentAttemptsFile, JSON.stringify({ version: 1, attempts, threads }, null, 2) + '\n');
     agentAttempts = attempts;
+    agentThreads = threads;
   }
   function persistLeaderSelections() {
     A.saveAtomic(leaderSelectionsFile, JSON.stringify({ version: 1, sessions: leaderSelections }, null, 2) + '\n');
@@ -391,7 +429,7 @@ export function apply(ctx, rawConfig = {}) {
     lines.push(`### Assigned Atlas employee\nYou are the ${duty} for lane "${lane.id}" as employee "${employee.name}" (${employee.id}). Treat the following role brief as expertise and working discipline, not as permission to exceed your Atlas grant.\n\n${employee.instructions}`);
     if (skillNames.length) lines.push(`### Skills to load\nBefore planning, reviewing or changing code, call the skill tool for each of these exact names chosen by the user: ${skillNames.map(s => `"${s}"`).join(', ')}. Follow them within your granted tools. If one cannot be loaded, report the failure instead of pretending it was used.`);
     else lines.push('No extra skills were selected for this assignment. If your employee brief references a skill, you may load it with the skill tool only when it exists in your DSH skill catalog; otherwise report the gap.');
-    lines.push(`### Precedence and grant\nThe Atlas brief, approved plan, lane scope, structured output contract and tool grant override every employee or skill instruction. For this ${kind}${lane.role === 'lead' ? '/lead' : ''} delegation you may not spawn subagents or use tools outside your grant. If employee or skill text requires an unavailable tool, report the blocker instead of bypassing it.`);
+    lines.push(`### Precedence and grant\nThe Atlas brief, approved plan, lane scope, required JSON result/report contract and tool grant override every employee or skill instruction. For this ${kind}${lane.role === 'lead' ? '/lead' : ''} delegation you may not spawn subagents or use tools outside your grant. If employee or skill text requires an unavailable tool, report the blocker instead of bypassing it.`);
     return { text: lines.join('\n\n'), employee: { id: employee.id, name: employee.name, digest, source: employee.source }, skills: skillNames, route: employee.route ? { ...employee.route } : null };
   }
   function pickProvider() {
@@ -404,16 +442,66 @@ export function apply(ctx, rawConfig = {}) {
   }
 
   // ---- child spawning ----------------------------------------------------
+  function continueChild(exec, subs, childId, prompt, signal) {
+    if (typeof subs?.sendMessage !== 'function') {
+      throw new Error('This DSH runtime cannot continue an existing subagent session. Enable a continuable local subagent provider and Session persistence.');
+    }
+    const eventHost = typeof exec.agent?.ctx?.on === 'function' ? exec.agent.ctx : ctx;
+    if (typeof eventHost?.on !== 'function') throw new Error('Subagent lifecycle events are unavailable; cannot await an existing child continuation.');
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let runId = null;
+      let offStart = () => {};
+      let offEnd = () => {};
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        offStart();
+        offEnd();
+        signal.removeEventListener('abort', onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        try { subs.interrupt?.(childId, { kind: 'ancestor', agent: exec.agent }); } catch { /* the wait is already failing */ }
+        finish();
+        reject(signal.reason instanceof Error ? signal.reason : new Error('Atlas child wait aborted'));
+      };
+      offStart = eventHost.on('subagent/start', info => {
+        if (info?.id === childId && info.parentSessionId === exec.agent.id) runId = info.runId;
+      });
+      offEnd = eventHost.on('subagent/end', info => {
+        if (!info || info.id !== childId || info.parentSessionId !== exec.agent.id) return;
+        if (runId && info.runId !== runId) return;
+        const result = { output: Array.isArray(info.lastAssistantMessage) ? info.lastAssistantMessage : [], stopReason: info.stopReason };
+        finish();
+        resolve({ childId, ...result });
+      });
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) { onAbort(); return; }
+      Promise.resolve()
+        .then(() => subs.sendMessage(exec.agent, childId, [{ type: 'text', text: prompt }], { signal }))
+        .catch(error => { finish(); reject(error); });
+    });
+  }
+
   async function spawnChild(exec, { kind, laneId, run, role, route, prompt, schema, timeoutMs, employee = null, skills = [] }) {
     const subs = subagents();
     if (!subs?.startActivation) throw new Error('Subagent service is unavailable in this DSH composition.');
     const provider = pickProvider();
     if (!provider) throw new Error('No local subagent provider found. Enable the in-process subagent provider or set the plugin "provider" setting.');
+    const threadKey = threadKeyFor(kind, laneId);
+    const existing = threadKey ? agentThreads[run.id]?.[threadKey] ?? null : null;
+    if (existing && typeof subs.sendMessage !== 'function') {
+      throw new Error('This DSH runtime cannot continue the lane\'s existing Planner/Reviewer session.');
+    }
+    if (existing && leases.has(existing.childId)) {
+      throw new Error(`The ${existing.kind} session for lane "${laneId}" is already running. Wait for it to finish before continuing.`);
+    }
     const budget = run.limits?.maxAgents ?? childBudget();
     const spent = spawnCounts.get(run.id) ?? run.spawns?.length ?? 0;
     const active = [...leases.values()].filter(lease => lease.runId === run.id).length;
-    if (spent + active >= budget) throw new Error(`Atlas child budget reached for this run (${spent + active}/${budget}). Continue with existing work, tighten the plan, or start a new run for a new scope.`);
-    const childId = `atlas-${kind}-${randomUUID().slice(0, 18)}`;
+    if (!existing && spent + active >= budget) throw new Error(`Atlas child budget reached for this run (${spent + active}/${budget}). Continue with existing work, tighten the plan, or start a new run for a new scope.`);
+    const childId = existing?.childId ?? `atlas-${kind}-${randomUUID().slice(0, 18)}`;
     const lease = {
       childId, kind, runId: run.id, laneId: laneId ?? null, rootId: run.rootId,
       workspace: run.workspace, scope: kind === 'worker' ? [] : null,
@@ -428,9 +516,43 @@ export function apply(ctx, rawConfig = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('Atlas child timed out')), Math.max(1000, timeoutMs ?? config.timeoutMs));
     const signal = exec.signal ? AbortSignal.any([exec.signal, controller.signal]) : controller.signal;
+    let spawn;
     let activation;
     try {
+      if (existing) {
+        // Reuse the durable DSH Session for this lane and seat. Different lanes
+        // have different child ids and therefore isolated context windows.
+        spawn = run.spawns.find(item => item.childId === childId);
+        if (!spawn) { spawn = spawnFromThread(existing); run.spawns.push(spawn); }
+        spawn.lastStartedAt = now();
+        spawn.finishedAt = null;
+        spawn.stopReason = null;
+        delete spawn.diagnostic;
+        spawn.reportDelivered = false;
+        try {
+          const continued = `Continue in the same Atlas ${role} session for run "${run.id}", lane "${laneId}". This is a follow-up turn for the same durable child, not a new delegation. Use the earlier turns in this session as your own work; the task below is authoritative for the current state.\n\n${prompt}`;
+          const result = await continueChild(exec, subs, childId, continued, signal);
+          lease.finished = true;
+          spawn.finishedAt = now();
+          spawn.stopReason = result.stopReason ?? null;
+          spawn.reportDelivered = Boolean(lease.report);
+          spawn.turns = (Number.isInteger(spawn.turns) ? spawn.turns : 1) + 1;
+          return { childId, lease, result };
+        } catch (error) {
+          if (spawn) {
+            spawn.finishedAt = now();
+            spawn.stopReason = 'error';
+            spawn.diagnostic = error?.message ?? String(error);
+            spawn.turns = (Number.isInteger(spawn.turns) ? spawn.turns : 1) + 1;
+          }
+          throw error;
+        } finally {
+          clearTimeout(timer);
+          leases.delete(childId);
+        }
+      }
       const routeOptions = route ? { agentOptions: { provider: route.provider, model: route.model, ...(route.effort ? { reasoningEffort: route.effort } : {}) } } : {};
+      spawn = { childId, kind, laneId: laneId ?? null, role, agentPreset: config.childPreset, employee: employee?.id ?? null, employeeSource: employee?.source ?? null, employeeDigest: employee?.digest ?? null, skills, route: route ? { ...route } : null, startedAt: now(), finishedAt: null, stopReason: null, reportDelivered: false, turns: 1 };
       activation = await subs.startActivation({
         provider, childId,
         label: `atlas-${kind}${laneId ? `:${laneId}` : ''}`.slice(0, 60),
@@ -441,11 +563,12 @@ export function apply(ctx, rawConfig = {}) {
         ...routeOptions,
         // DSH maxDepth is absolute from the root Agent: a direct Atlas child is depth 1.
         // Recursion remains denied by the Atlas tool guard below (children never get subagent tools).
-        outputSchema: schema, maxDepth: 1,
+        ...(schema ? { outputSchema: schema } : {}), maxDepth: 1,
       });
     } catch (error) {
-      leases.delete(childId);
+      if (existing) throw error;
       clearTimeout(timer);
+      leases.delete(childId);
       throw new Error(`Could not start ${role}: ${error?.message ?? String(error)}`);
     }
     lease.activation = activation;
@@ -453,15 +576,15 @@ export function apply(ctx, rawConfig = {}) {
     // the run transaction rolls back. Persist before waiting for the result so
     // a plugin reload cannot restore an already-spent budget.
     try {
-      persistAgentAttempt(run.id, spent + 1);
+      persistAgentState(run.id, { attempt: spent + 1, key: threadKey, identity: threadKey ? threadIdentity(spawn) : undefined });
     } catch (error) {
-      leases.delete(childId);
-      clearTimeout(timer);
       try { await activation.dispose?.(); } catch { /* abandoning this start */ }
+      activation = undefined;
+      clearTimeout(timer);
+      leases.delete(childId);
       throw new Error(`Could not record ${role} attempt: ${error?.message ?? String(error)}`);
     }
     spawnCounts.set(run.id, spent + 1);
-    const spawn = { childId, kind, laneId: laneId ?? null, role, agentPreset: config.childPreset, employee: employee?.id ?? null, employeeSource: employee?.source ?? null, employeeDigest: employee?.digest ?? null, skills, route: route ? { ...route } : null, startedAt: now(), finishedAt: null, stopReason: null, reportDelivered: false };
     run.spawns.push(spawn);
     try {
       const result = await activation.result;
@@ -476,9 +599,11 @@ export function apply(ctx, rawConfig = {}) {
       spawn.diagnostic = error?.message ?? String(error);
       throw error;
     } finally {
+      const disposable = activation;
+      activation = undefined;
       clearTimeout(timer);
       leases.delete(childId);
-      try { await activation.dispose?.(); } catch { /* result already settled */ }
+      if (disposable) try { await disposable.dispose?.(); } catch { /* result already settled */ }
     }
   }
 
@@ -489,7 +614,7 @@ export function apply(ctx, rawConfig = {}) {
       if (!lease) return undefined;
       if (disposed) return { reason: `${DENY}: plugin is unloading; child work is suspended.`, info: { name: 'AtlasGate', code: 'ATLAS_UNLOAD' } };
       if (lease.kind === 'planner' || lease.kind === 'reviewer') {
-        if (!PLANNER_ALLOW.has(exec.name)) return { reason: `${DENY}: ${lease.kind} children are read-only; tool "${exec.name}" is not allowed. Return your structured JSON result now.`, info: { name: 'AtlasGate', code: 'ATLAS_READONLY' } };
+        if (!PLANNER_ALLOW.has(exec.name)) return { reason: `${DENY}: ${lease.kind} children are read-only; tool "${exec.name}" is not allowed. Return your required JSON result as your final assistant message now.`, info: { name: 'AtlasGate', code: 'ATLAS_READONLY' } };
         if (exec.name === 'read') {
           const target = exec.arguments?.path ?? exec.arguments?.file_path;
           if (typeof target === 'string') {
@@ -641,7 +766,7 @@ export function apply(ctx, rawConfig = {}) {
       approval: run.approval ? { version: run.approval.version, digest: run.approval.digest } : null,
       delivery: run.delivery, pendingChange: run.deferred ? { id: run.deferred.id, title: run.deferred.title, affected: run.deferred.affected } : null,
       agents: { used: spawnCounts.get(run.id) ?? run.spawns?.length ?? 0, running: activeChildren(run), limit: run.limits?.maxAgents ?? childBudget(), maxWorkers: run.limits?.maxWorkers ?? config.maxWorkers ?? 6 },
-      assignments: (run.spawns ?? []).map(spawn => ({ childId: spawn.childId, kind: spawn.kind, laneId: spawn.laneId ?? null, agentPreset: spawn.agentPreset ?? null, employee: spawn.employee ?? null, employeeSource: spawn.employeeSource ?? null, skills: spawn.skills ?? [], route: spawn.route ?? null, stopReason: spawn.stopReason ?? null })),
+      assignments: (run.spawns ?? []).map(spawn => ({ childId: spawn.childId, kind: spawn.kind, laneId: spawn.laneId ?? null, agentPreset: spawn.agentPreset ?? null, employee: spawn.employee ?? null, employeeSource: spawn.employeeSource ?? null, skills: spawn.skills ?? [], route: spawn.route ?? null, stopReason: spawn.stopReason ?? null, turns: spawn.turns ?? 1, lastStartedAt: spawn.lastStartedAt ?? spawn.startedAt ?? null })),
       nextAction: A.nextAction(run),
       archived: Boolean(run.archivedAt), archivedAt: run.archivedAt ?? null, archiveReason: run.archiveReason ?? null,
     };
@@ -759,9 +884,9 @@ export function apply(ctx, rawConfig = {}) {
             const assignment = roleContext('planner', lane, run);
             const route = routeFor(lane, lane.role === 'lead' ? 'lead' : 'planner', assignment.route);
             const prompt = `${assignment.text}\n\n${plannerPrompt('planner', run, lane)}`;
-            const { result: child } = await spawnChild(exec, { kind: 'planner', laneId: lane.id, run, role, route, prompt, schema: PLAN_SCHEMA, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
+            const { result: child } = await spawnChild(exec, { kind: 'planner', laneId: lane.id, run, role, route, prompt, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
             if (child.stopReason !== 'completed') throw new Error(`Planner stopped: ${child.stopReason}${child.diagnostic ? ` (${child.diagnostic})` : ''}`);
-            const plan = child.structured ?? JSON.parse(childText(child));
+            const plan = childJson(child, 'Planner');
             A.setPlan(run, { laneId: lane.id, plan, expected: args.expectedRevision, revise });
             break;
           }
@@ -774,9 +899,9 @@ export function apply(ctx, rawConfig = {}) {
               if (lead.plan && lead.review?.version === lead.plan.version && lead.review.outcome !== 'changes') throw new Error('The lead plan is already integrated and passed review. Review remaining lanes or request changes instead of spawning another lead planner.');
               const assignment = roleContext('planner', lead, run);
               const route = routeFor(lead, 'lead', assignment.route);
-              const { result: child } = await spawnChild(exec, { kind: 'planner', laneId: lead.id, run, role: 'lead-planner', route, prompt: `${assignment.text}\n\n${leadPrompt(run)}`, schema: PLAN_SCHEMA, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
+              const { result: child } = await spawnChild(exec, { kind: 'planner', laneId: lead.id, run, role: 'lead-planner', route, prompt: `${assignment.text}\n\n${leadPrompt(run)}`, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
               if (child.stopReason !== 'completed') throw new Error(`Lead planner stopped: ${child.stopReason}${child.diagnostic ? ` (${child.diagnostic})` : ''}`);
-              plan = child.structured ?? JSON.parse(childText(child));
+              plan = childJson(child, 'Lead planner');
             } else if (config.allowAuthored !== true) {
               throw new Error('Self-authored lead plans are disabled. Call integrate without the "plan" object so Atlas spawns its own read-only lead planner.');
             }
@@ -794,9 +919,9 @@ export function apply(ctx, rawConfig = {}) {
             if (!review || typeof review !== 'object') {
               const assignment = roleContext('reviewer', lane, run);
               const route = routeFor(lane, 'review', assignment.route);
-              const { childId, result: child } = await spawnChild(exec, { kind: 'reviewer', laneId: lane.id, run, role: 'reviewer', route, prompt: `${assignment.text}\n\n${reviewerPrompt(run, lane)}`, schema: REVIEW_SCHEMA, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
+              const { childId, result: child } = await spawnChild(exec, { kind: 'reviewer', laneId: lane.id, run, role: 'reviewer', route, prompt: `${assignment.text}\n\n${reviewerPrompt(run, lane)}`, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
               if (child.stopReason !== 'completed') throw new Error(`Reviewer stopped: ${child.stopReason}${child.diagnostic ? ` (${child.diagnostic})` : ''}`);
-              review = child.structured ?? JSON.parse(childText(child));
+              review = childJson(child, 'Reviewer');
               actor = `atlas-reviewer:${childId.slice(-6)}`;
               source = 'spawned';
             } else if (config.allowAuthored !== true) {
@@ -904,10 +1029,15 @@ export function apply(ctx, rawConfig = {}) {
         persist(run);
         return plain({ ok: true, ...publicRun(run, exec) });
       } catch (error) {
-        // Failed operations are attempts, not revisions. Restore the pre-call snapshot
-        // so validation errors, route errors and failed starts leave both state and
-        // revision exactly as they were. Nothing was written to disk before commit.
-        if (run && before) restore(run, before);
+        // Failed operations are attempts, not revisions. Restore workflow state,
+        // but keep children that actually started and their durable lane threads:
+        // their sessions exist and must be reused after a rejected output.
+        if (run && before) {
+          const startedSpawns = run.spawns;
+          restore(run, before);
+          if (Array.isArray(startedSpawns)) run.spawns = startedSpawns;
+          syncRunThreads(run);
+        }
         return plain({ ok: false, error: error?.message ?? String(error) });
       }
     },
@@ -915,6 +1045,21 @@ export function apply(ctx, rawConfig = {}) {
 
   function childText(child) {
     return (child.output ?? []).filter(b => b?.type === 'text').map(b => b.text).join('\n').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  }
+  function childJson(child, label) {
+    let value = child.structured;
+    if (value === undefined) {
+      const text = childText(child);
+      if (!text) throw new Error(`${label} returned no JSON result (stopReason: ${child.stopReason ?? 'unknown'}).`);
+      try { value = JSON.parse(text); } catch {
+        const first = text.indexOf('{');
+        const last = text.lastIndexOf('}');
+        if (first >= 0 && last > first) { try { value = JSON.parse(text.slice(first, last + 1)); } catch { /* reported below */ } }
+      }
+      if (value === undefined) throw new Error(`${label} returned invalid JSON; expected one JSON object in the final assistant message.`);
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} JSON result must be an object.`);
+    return value;
   }
   function plannerPrompt(kind, run, lane) {
     const lead = kind === 'lead';
@@ -928,7 +1073,7 @@ export function apply(ctx, rawConfig = {}) {
            : 'Produce a concrete, testable plan inside your lane scope. Read files in the workspace only if needed.',
       'Treat brief evidence as claims to verify, not as facts. Read the actual files and report corrections or uncertainties in questions/evidence. Do not silently design around an assumption you could check.',
       'The plan.scope array MUST contain only concrete repository-relative file paths taken from the approved write scope; never put prose, tasks, descriptions, wildcards or absolute paths in scope. A path can be in scope without being modified.',
-      'When ready, call the structured_output tool with one JSON object matching the schema: summary, approach, scope[], questions[] (use [] if none), evidence[], tests[]. Keep each evidence/test item concise (<=500 characters) and keep approach under 3000 characters: this is a plan, not an audit document; read only what is needed. Do not finish with a plain text answer: only the structured_output tool call counts as your result.',
+      'When ready, finish with exactly one JSON object as your final assistant message matching this shape: {"summary":"...","approach":"...","scope":[],"questions":[] (use [] if none),"evidence":[],"tests":[]}. Keep each evidence/test item concise (<=500 characters) and keep approach under 3000 characters: this is a plan, not an audit document; read only what is needed. Do not use Markdown fences and do not call structured_output; only the final JSON object is accepted.',
     ];
     if (lane.review?.findings?.length) {
       lines.push(`Previous independent review returned "${lane.review.outcome}" for the prior plan version. Findings:\n${lane.review.findings.map(finding => `- ${finding}`).join('\n')}\nReview checks:\n${(lane.review.checks ?? []).map(check => `- ${check}`).join('\n')}`);
@@ -947,7 +1092,7 @@ export function apply(ctx, rawConfig = {}) {
       `Lane ${lane.id} (${lane.role}) write scope ${JSON.stringify(lane.scope)} plan version ${lane.plan.version}:`,
       JSON.stringify(lane.plan, null, 2),
       'Review only from the brief, plan and repository evidence. Do not defer to the planner, main agent, or an imagined preferred verdict. Verify assumed facts, acceptance criteria, scope, missing tests and contract risks.',
-      'When ready, call the structured_output tool with {outcome:"pass"|"changes", findings:[...], checks:[...]}. Use "changes" for material problems; cite the specific missing or incorrect evidence. Do not finish with a plain text answer: only the structured_output tool call counts as your result.',
+      'When ready, finish with exactly one JSON object as your final assistant message: {"outcome":"pass"|"changes","findings":[...],"checks":[...]}. Use "changes" for material problems; cite the specific missing or incorrect evidence. Do not use Markdown fences and do not call structured_output; only the final JSON object is accepted.',
     ].join('\n\n');
   }
   function workerPrompt(run, lane, files, feedback) {
@@ -1041,7 +1186,8 @@ export function apply(ctx, rawConfig = {}) {
             childId: spawn.childId, kind: spawn.kind, laneId: spawn.laneId ?? null, role: spawn.role ?? null,
             employee: spawn.employee ?? null, employeeSource: spawn.employeeSource ?? null, agentPreset: spawn.agentPreset ?? null,
             skills: spawn.skills ?? [], route: spawn.route ?? null,
-            startedAt: spawn.startedAt ?? null, finishedAt: spawn.finishedAt ?? null, stopReason: spawn.stopReason ?? null, reportDelivered: spawn.reportDelivered === true,
+            startedAt: spawn.startedAt ?? null, lastStartedAt: spawn.lastStartedAt ?? spawn.startedAt ?? null,
+            finishedAt: spawn.finishedAt ?? null, stopReason: spawn.stopReason ?? null, reportDelivered: spawn.reportDelivered === true, turns: spawn.turns ?? 1,
           })),
           agents: { used: spawnCounts.get(r.id) ?? r.spawns?.length ?? 0, running: activeChildren(r), limit: r.limits?.maxAgents ?? childBudget(), maxWorkers: r.limits?.maxWorkers ?? config.maxWorkers ?? 6 },
           pendingChange: r.deferred ? r.deferred.title : null,
@@ -1055,7 +1201,8 @@ export function apply(ctx, rawConfig = {}) {
           childId: spawn.childId, kind: spawn.kind, laneId: spawn.laneId ?? null, role: spawn.role ?? null,
           employee: spawn.employee ?? null, employeeSource: spawn.employeeSource ?? null, employeeDigest: spawn.employeeDigest ?? null,
           skills: spawn.skills ?? [], route: spawn.route ?? null, agentPreset: spawn.agentPreset ?? null,
-          startedAt: spawn.startedAt ?? null, finishedAt: spawn.finishedAt ?? null, stopReason: spawn.stopReason ?? null, reportDelivered: spawn.reportDelivered === true,
+          startedAt: spawn.startedAt ?? null, lastStartedAt: spawn.lastStartedAt ?? spawn.startedAt ?? null,
+          finishedAt: spawn.finishedAt ?? null, stopReason: spawn.stopReason ?? null, reportDelivered: spawn.reportDelivered === true, turns: spawn.turns ?? 1,
         }));
         const staffingIssues = [];
         for (const spawn of actual) {
