@@ -6,16 +6,16 @@ import { join } from 'node:path';
 import { apply } from '../index.js';
 
 function makeHost(options = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'atlas-host-')));
-  const dataDir = join(dir, 'atlas-data');
-  const workspace = join(dir, 'workspace');
+  const dir = realpathSync(options.dir ?? mkdtempSync(join(tmpdir(), 'atlas-host-')));
+  const dataDir = options.dataDir ?? join(dir, 'atlas-data');
+  const workspace = options.workspace ?? join(dir, 'workspace');
   mkdirSync(workspace, { recursive: true });
   const tools = new Map();
   const guards = [];
   let webHandler = null;
   const subagentService = options.subagents ?? { rootOf: a => a, getProvider: () => null };
   const agent = {
-    id: 'session-root', session: {
+    id: options.sessionId ?? 'session-root', session: {
       header: { cwd: workspace }, events: [],
       snapshotEvents() { return this.events; },
     },
@@ -70,14 +70,14 @@ function makeHost(options = {}) {
   return { dir, workspace, api, tools, guards, agent, call, userSays, http };
 }
 
-async function toClassified(h, title = 'test run', lanes = [{ id: 'ui', role: 'frontend', scope: ['src/app.js'] }]) {
+async function toClassified(h, title = 'test run', lanes = [{ id: 'ui', role: 'frontend', scope: ['src/app.js'] }], tier = 'light') {
   const created = await h.call('workflow_atlas', { op: 'new', title });
   const run = created.id;
   let r = await h.call('workflow_atlas', { op: 'brief', run, expectedRevision: created.revision, goal: 'Ship a bounded change', acceptance: ['works'], constraints: [], evidence: [], outOfScope: [] });
   r = await h.call('workflow_atlas', { op: 'preview_brief', run, expectedRevision: r.revision });
   h.userSays(r.humanConfirmation);
   r = await h.call('workflow_atlas', { op: 'confirm_brief', run, expectedRevision: r.revision });
-  r = await h.call('workflow_atlas', { op: 'classify', run, expectedRevision: r.revision, tier: 'light', lanes });
+  r = await h.call('workflow_atlas', { op: 'classify', run, expectedRevision: r.revision, tier, lanes });
   return { run, r };
 }
 
@@ -599,6 +599,113 @@ test('rollback keeps failed validation and failed child starts out of the revisi
     assert.equal(after.lanes[0].status, 'pending');
     assert.equal(after.spawns.length, 0);
     assert.equal((await h.call('workflow_atlas', { op: 'inspect', run })).agents.used, 0);
+  } finally { rmSync(h.dir, { recursive: true, force: true }); }
+});
+
+test('started child attempts stay charged after output rollback and plugin reload', async () => {
+  const starts = [];
+  const subagents = {
+    rootOf: a => a,
+    getProvider: () => 'spawn',
+    async startActivation(spec) {
+      starts.push(spec.childId);
+      return {
+        childId: spec.childId, name: spec.name,
+        // The child did start and finish, but omitted the required questions[]
+        // array. Its output is rolled back; its spent budget must not be.
+        result: Promise.resolve({
+          output: [], stopReason: 'completed',
+          structured: { summary: 'Invalid planner output', approach: 'none', scope: ['src/app.js'], evidence: [], tests: [] },
+        }),
+        dispose: async () => {},
+      };
+    },
+  };
+  const h = makeHost({ subagents, autoLeader: false, config: { allowAuthored: false, maxAgents: 1 } });
+  try {
+    h.api.selectLeaderByUser('session-root', { leaderId: 'planner' });
+    const { run, r } = await toClassified(h, 'attempt accounting');
+    const before = r.revision;
+    let failed = await h.call('workflow_atlas', { op: 'plan', run, laneId: 'ui', expectedRevision: before });
+    assert.equal(failed.ok, false);
+    assert.match(failed.error, /Open questions must be an explicit array/);
+    assert.equal(starts.length, 1);
+    const recorded = h.api.runs.get(run);
+    assert.equal(recorded.revision, before, 'invalid planner output still rolls back the run');
+    assert.equal(recorded.spawns.length, 0, 'rolled-back output is not a phantom spawn record');
+    const inspected = await h.call('workflow_atlas', { op: 'inspect', run });
+    assert.equal(inspected.agents.used, 1, 'the started child attempt consumes budget');
+    assert.equal(inspected.agents.running, 0);
+    const attempts = JSON.parse(readFileSync(join(h.dir, 'atlas-data', 'agent-attempts.json'), 'utf8'));
+    assert.equal(attempts.attempts[run], 1);
+
+    const reloaded = makeHost({
+      dir: h.dir, dataDir: join(h.dir, 'atlas-data'), workspace: h.workspace,
+      subagents, config: { allowAuthored: false, maxAgents: 1 },
+    });
+    const afterReload = await reloaded.call('workflow_atlas', { op: 'inspect', run });
+    assert.equal(afterReload.ok, true, afterReload.error);
+    assert.equal(afterReload.agents.used, 1, 'reload must not forget a rolled-back child attempt');
+    assert.equal(afterReload.agents.running, 0);
+    failed = await reloaded.call('workflow_atlas', { op: 'plan', run, laneId: 'ui', expectedRevision: before });
+    assert.equal(failed.ok, false);
+    assert.match(failed.error, /budget reached/);
+    assert.equal(starts.length, 1, 'the persisted attempt prevents a replacement spawn');
+  } finally { rmSync(h.dir, { recursive: true, force: true }); }
+});
+
+test('a Lead changes verdict can be re-integrated without invalidating a passed branch', async () => {
+  const h = makeHost();
+  try {
+    const { run, r: initial } = await toClassified(h, 'lead review changes', [
+      { id: 'ui', role: 'frontend', scope: ['src/app.js'] },
+      { id: 'lead', role: 'lead', scope: ['README.md'] },
+    ], 'full');
+    let r = initial;
+    r = await h.call('workflow_atlas', {
+      op: 'plan', run, laneId: 'ui', expectedRevision: r.revision,
+      plan: { summary: 'UI plan', approach: 'edit the screen', scope: ['src/app.js'], questions: [], evidence: ['src/app.js'], tests: ['manual check'] },
+    });
+    assert.equal(r.ok, true, r.error);
+    r = await h.call('workflow_atlas', {
+      op: 'review', run, laneId: 'ui', expectedRevision: r.revision,
+      review: { outcome: 'pass', findings: [], checks: ['scope is bounded'] },
+    });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.stage, 'lead_review');
+    const integrated = (summary) => ({
+      summary, approach: 'merge contracts', scope: ['README.md'], contributions: ['ui'],
+      questions: [], evidence: ['src/app.js'], tests: ['manual check'],
+      contract: 'same API', risk: 'regression', cost: 'one worker', acceptance: 'accepted UI',
+    });
+    r = await h.call('workflow_atlas', { op: 'integrate', run, laneId: 'lead', expectedRevision: r.revision, plan: integrated('integrated v1') });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.stage, 'lead_review');
+    r = await h.call('workflow_atlas', {
+      op: 'review', run, laneId: 'lead', expectedRevision: r.revision,
+      review: { outcome: 'changes', findings: ['missing shared failure contract'], checks: ['contracts reviewed'] },
+    });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.stage, 'branch');
+    let ui = r.lanes.find(lane => lane.id === 'ui');
+    let lead = r.lanes.find(lane => lane.id === 'lead');
+    assert.equal(ui.status, 'planned');
+    assert.equal(ui.review.outcome, 'pass', 'the passed branch keeps its independent review');
+    assert.equal(lead.status, 'changes-requested');
+    assert.equal(lead.review.outcome, 'changes');
+    r = await h.call('workflow_atlas', { op: 'integrate', run, laneId: 'lead', expectedRevision: r.revision, plan: integrated('integrated v2') });
+    assert.equal(r.ok, true, 'a Lead changes verdict must allow a fresh integration');
+    assert.equal(r.stage, 'lead_review');
+    lead = r.lanes.find(lane => lane.id === 'lead');
+    assert.equal(lead.planVersion, 2);
+    assert.equal(lead.review, null);
+    r = await h.call('workflow_atlas', {
+      op: 'review', run, laneId: 'lead', expectedRevision: r.revision,
+      review: { outcome: 'pass', findings: [], checks: ['shared failure contract is covered'] },
+    });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.stage, 'human_plan');
+    assert.ok(r.approval);
   } finally { rmSync(h.dir, { recursive: true, force: true }); }
 });
 

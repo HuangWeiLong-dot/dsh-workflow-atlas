@@ -24,10 +24,10 @@ window.__ModuleLoader__.load({
           replan: 'A change request is waiting: replan and re-review only the affected lanes.',
         },
         laneStatus: { pending: 'pending', planned: 'planned', 'changes-requested': 'needs revision', dispatched: 'working', accepted: 'accepted', returned: 'returned', stale: 'stale' },
-        next: 'Next step', approval: 'Your decision', cancelPlan: 'Cancel plan', cancellingPlan: 'Cancelling…', planCancelFailed: 'Could not cancel the plan.', revisionWaiting: 'The plan was cancelled and needs revision. Tell the main leader what to change, or archive the run.', archiveRun: 'Archive run', archivingRun: 'Archiving…', archiveConfirm: 'Archive this run? It will leave the Dock but remain in run history.', archiveFailed: 'Could not archive this run.',
+        next: 'Next step', approval: 'Your decision', cancelPlan: 'Cancel plan', cancellingPlan: 'Cancelling…', planCancelFailed: 'Could not cancel the plan.', revisionWaiting: 'Some lanes need revision before this plan can be approved. Continue with the main leader to address the feedback, or archive the run.', archiveRun: 'Archive run', archivingRun: 'Archiving…', archiveConfirm: 'Archive this run? It will leave the Dock but remain in run history.', archiveFailed: 'Could not archive this run.',
         approvalHint: 'Read the sentence below. If it is right, send it in your own message. Atlas will never approve for you.',
         insert: 'Insert into composer', inserted: 'Inserted', copy: 'Copy sentence', copied: 'Copied', copyFailed: 'Clipboard unavailable — select the sentence and copy it.',
-        lanes: 'Work lanes', lanesCount: '{n} lanes', agents: 'Child agents', refresh: 'Refresh', settings: 'Open Workflow Atlas settings', syncing: 'Syncing', updated: 'Updated', offline: 'Status offline — showing the last known state',
+        lanes: 'Work lanes', lanesCount: '{n} lanes', agents: 'Child agents', agentUsage: 'Spawned {used}/{limit} · {running} running', agentUsageTitle: 'Spawned counts every started Atlas child attempt, including attempts rolled back from run state. Running counts only children active now.', refresh: 'Refresh', settings: 'Open Workflow Atlas settings', syncing: 'Syncing', updated: 'Updated', offline: 'Status offline — showing the last known state',
         show: 'Show run details', hide: 'Hide run details', planVersion: 'plan v{v}', reviewSpawned: 'reviewed', reviewAuthored: 'self-reviewed', noLanes: 'No lanes classified yet',
         idleStage: 'Standing by', idleSummary: 'Standing by · no active run in this conversation',
         idleAction: 'Choose a main leader for this conversation. A company preset is optional. No child agents are created at this step.',
@@ -53,10 +53,10 @@ window.__ModuleLoader__.load({
           replan: '有变更待处理：只重规划、重评审受影响的 lane。',
         },
         laneStatus: { pending: '待规划', planned: '已规划', 'changes-requested': '需修改', dispatched: '执行中', accepted: '已验收', returned: '已退回', stale: '已过期' },
-        next: '下一步', approval: '需要你的决定', cancelPlan: '取消计划', cancellingPlan: '取消中…', planCancelFailed: '取消计划失败。', revisionWaiting: '计划已取消，等待修订。请告诉主负责人要改什么，或直接归档这个运行。', archiveRun: '归档运行', archivingRun: '归档中…', archiveConfirm: '归档这个运行吗？它会从 Dock 移除，但运行历史仍会保留。', archiveFailed: '归档运行失败。',
+        next: '下一步', approval: '需要你的决定', cancelPlan: '取消计划', cancellingPlan: '取消中…', planCancelFailed: '取消计划失败。', revisionWaiting: '部分 lane 需要修订后才能批准计划。请继续由主负责人处理反馈，或归档这个运行。', archiveRun: '归档运行', archivingRun: '归档中…', archiveConfirm: '归档这个运行吗？它会从 Dock 移除，但运行历史仍会保留。', archiveFailed: '归档运行失败。',
         approvalHint: '确认无误后，把下面这句话发到你自己的消息里。Atlas 不会替你批准。',
         insert: '填入输入框', inserted: '已填入', copy: '复制这句话', copied: '已复制', copyFailed: '剪贴板不可用，请选中这句话手动复制。',
-        lanes: '工作分工', lanesCount: '{n} 条', agents: '子代理', refresh: '刷新', settings: '打开 Workflow Atlas 设置', syncing: '同步中', updated: '已同步', offline: '状态暂时不可用 · 显示上次同步结果',
+        lanes: '工作分工', lanesCount: '{n} 条', agents: '子代理', agentUsage: '已派生 {used}/{limit} · 当前运行 {running}', agentUsageTitle: '已派生统计所有已启动的 Atlas 子代理尝试（含已从运行状态回滚的失败尝试）；当前运行只统计此刻仍在执行的子代理。', refresh: '刷新', settings: '打开 Workflow Atlas 设置', syncing: '同步中', updated: '已同步', offline: '状态暂时不可用 · 显示上次同步结果',
         show: '展开运行详情', hide: '收起运行详情', planVersion: '计划 v{v}', reviewSpawned: '已独立评审', reviewAuthored: '自审', noLanes: '尚未划分工作流 lane',
         idleStage: '待命中', idleSummary: '待命中 · 当前对话暂无运行中的工作流',
         idleAction: '为当前对话选择主负责人。Company 团队预设是可选的。此时不会创建任何子代理。',
@@ -795,7 +795,7 @@ window.__ModuleLoader__.load({
       const tone = gateText || pendingStaffing ? 'attention' : run.stage === 'done' ? 'success' : 'neutral';
       const headLabel = `${t.brand}: ${summary}. ${open ? t.hide : t.show}`;
       const laneCount = t.lanesCount.replace('{n}', String(lanes.length));
-      const runningText = agents.running ? ` · ${agents.running} ${t.running}` : '';
+      const agentUsage = t.agentUsage.replace('{used}', String(agents.used ?? 0)).replace('{limit}', String(agents.limit ?? 16)).replace('{running}', String(agents.running ?? 0));
       return h('section', {
         className: 'atlas-card', role: 'region', 'aria-label': `${t.brand}: ${run.title}`,
         'data-tone': tone, 'data-live': live ? 'true' : 'false', 'data-open': open ? 'true' : 'false', 'data-stage': run.stage,
@@ -844,7 +844,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'atlas-foot' },
               h('span', { className: 'atlas-meta', 'data-offline': error ? 'true' : undefined },
                 h('span', { className: 'atlas-sync-dot', 'aria-hidden': 'true' }), h('span', null, syncText)),
-              h('span', { className: 'atlas-meta' }, `${t.agents} ${agents.used ?? 0}/${agents.limit ?? 16}${runningText}`),
+              h('span', { className: 'atlas-meta', title: t.agentUsageTitle, 'data-agents-used': agents.used ?? 0, 'data-agents-running': agents.running ?? 0 }, agentUsage),
               h('span', { className: 'atlas-foot-spacer' }),
               onArchive ? h('button', {
                 type: 'button', className: 'atlas-btn', 'data-danger': 'true', 'data-action': 'archive',

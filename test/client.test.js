@@ -192,6 +192,10 @@ test('dock exposes an expandable, animated, interactive execution card with a hu
   assert.equal(findAll(tree, n => n.props?.className === 'atlas-shimmer-text')[0].props.children, '执行中');
   assert.ok(findAll(tree, n => n.props?.className === 'atlas-summary-text')[0].props.children.some(c => typeof c === 'string' && c.includes('Build the new dock')));
   assert.equal(actionOf(baseRun, COPY.zh), COPY.zh.actions.execute);
+  assert.equal(COPY.en.agentUsage.replace('{used}', '3').replace('{limit}', '16').replace('{running}', '0'), 'Spawned 3/16 · 0 running');
+  assert.match(COPY.zh.agentUsage, /当前运行 \{running\}/);
+  assert.doesNotMatch(COPY.en.revisionWaiting, /cancelled/i, 'ordinary review findings are not a human plan cancellation');
+  assert.doesNotMatch(COPY.zh.revisionWaiting, /取消/, 'ordinary review findings are not a human plan cancellation');
   const readyRun = { ...baseRun, lanes: [{ ...baseRun.lanes[0], status: 'accepted' }] };
   assert.equal(actionOf(readyRun, COPY.zh), COPY.zh.actions.executeReady);
   summary.props.onClick();

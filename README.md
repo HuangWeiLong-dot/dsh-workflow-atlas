@@ -26,7 +26,7 @@ After `classify`, the Dock expands a **Confirm the team** panel. Every lane gets
 
 ### Human plan gate · explicit approval, Cancel plan and Archive run
 
-Planner and independent Reviewer results appear in the live stage rail. The human can only insert or copy the readable approval sentence and send it in their own message; Atlas never approves for them. **Cancel plan** returns the lane to `changes-requested`. **Archive run** removes an obsolete run from the Dock while keeping it in audit history.
+Planner and independent Reviewer results appear in the live stage rail. The human can only insert or copy the readable approval sentence and send it in their own message; Atlas never approves for them. **Cancel plan** returns every lane to `changes-requested`. **Archive run** removes an obsolete run from the Dock while keeping it in audit history.
 
 <img src="docs/screenshots/03-plan-approval.png" alt="Workflow Atlas plan approval gate with approval sentence, Cancel plan and Archive run controls" width="100%">
 
@@ -101,7 +101,7 @@ Open **Settings → Workflow Atlas 团队 / Workflow Atlas teams**. The plugin r
 ### Model and cost governance
 
 - **Employee default route** is optional. Resolution order for a child is: explicit lane `assign` → plugin config `roles[role]` → assigned employee `route` → plugin global `route` → inherit the main conversation's current model. Both provider and model are required together; partial routes fail validation.
-- **Company budgets** are frozen into `run.limits` at `new`: `maxAgents` caps every started child for the run; `maxWorkers` caps concurrent dispatched workers. Omitted fields inherit plugin config defaults (`maxAgents: 16`, `maxWorkers: 6`). Tool/dock `agents` data reports the effective `limit` and `maxWorkers`.
+- **Company budgets** are frozen into `run.limits` at `new`: `maxAgents` caps every started child attempt for the run, including attempts rolled back after startup; `maxWorkers` caps concurrent dispatched workers. Omitted fields inherit plugin config defaults (`maxAgents: 16`, `maxWorkers: 6`). Tool/dock `agents` data reports `used`, current `running`, the effective `limit` and `maxWorkers`.
 - Every `spawns`/`assignments` entry records the effective model `route` and employee instruction digest so a run can be audited.
 
 ### Local user/machine auto-discovery
@@ -140,9 +140,16 @@ With a Company preset, candidates are that company's roster. With no Company pre
 
 On confirm, the user's choices are persisted as `run.staffing.assignments`: `{ plannerEmployeeId, plannerSkills, workerEmployeeId, workerSkills, reviewerEmployeeId, reviewerSkills }` for each lane, with `confirmedBy: "user"` and a new revision. The handler rejects stale/missing employees and rejects using the same employee as Reviewer and Planner or Worker of one lane. Confirmation is available only before any child has started. Old persisted runs with the former `{employeeId, skills, reviewer...}` shape are normalized on read (the old implementer maps to both Planner and Worker).
 
-After that confirmation the Host automatically wakes the live root Agent with `agent.followup(...)` using a Workflow Atlas UI-event message. The message is sourced as `workflow-atlas` (not `user`), so it never counts as a human approval. It tells the main leader to continue immediately — plan every unplanned lane, review each plan with the confirmed independent Reviewer, replan against any `changes` findings, then stop at the next human plan-approval gate. No extra “I confirmed” chat message is needed from the user.
+After that confirmation the Host automatically wakes the live root Agent with `agent.followup(...)` using a Workflow Atlas UI-event message. The message is sourced as `workflow-atlas` (not `user`), so it never counts as a human approval. It tells the main leader to continue immediately — plan every unplanned lane, review each plan with the confirmed independent Reviewer, replan only lanes marked `changes-requested`, then stop at the next human plan-approval gate. No extra “I confirmed” chat message is needed from the user.
 
 At the human plan gate the Dock now also shows **Cancel plan**. `POST /workflow-atlas/plan/cancel` with `{sessionId, runId, reason?}` rejects the pending plan without pretending it was approved, returns lanes to `changes-requested`/`branch`, saves the reason and wakes the live root Agent as another `workflow-atlas` UI event. The leader acknowledges that the plan was not approved, asks what should change (or uses revision feedback already in the conversation), and does not automatically re-review an unchanged plan.
+
+### Lane-scoped revision and durable child accounting
+
+- A Reviewer `changes` verdict marks only the reviewed lane `changes-requested`; unchanged branch lanes keep their plans and valid pass reviews. A branch `changes` verdict, or revising a branch plan, marks an existing Lead integration plan `changes-requested` and clears any passing Lead review because that integration was built from the old branch plans. Outstanding Lead `changes` findings are kept for the next `integrate`. The Lead plan must be re-integrated and independently reviewed again. A `changes` verdict on the Lead plan keeps passed branches, allows a fresh `integrate`, and includes the findings in the Lead planner prompt.
+- Revising a plan always clears the lane's old review. A pass on one lane no longer enters `lead_review` while other branch lanes are still unplanned or unreviewed: branch plans may continue independently, and `lead_review` is reached only when every branch plan has passed its current review.
+- `maxAgents` charges every Atlas child that actually started, even when its planner/reviewer output later fails validation and the run restores its pre-call snapshot. Those attempts remain absent from `run.spawns` (no phantom child record or revision) but are persisted in `<dataDir>/agent-attempts.json` and survive plugin reloads. The Dock reports `used` as cumulative spawned attempts and `running` as children active right now; zero running children are shown explicitly.
+- Human **Cancel plan** still invalidates the whole pending plan. Reviews are lane-local: cross-lane concerns are surfaced through findings and the independent Lead integration review; they no longer automatically restart every unrelated lane.
 
 Each child prompt includes its seat's employee name/instructions and explicitly selected skills (Planner and Worker use their own employee/skills, Reviewer uses its own). The prompt also states that Atlas scope, structured output and tool grants override employee/skill text. `run.spawns` and tool `assignments` record `employee`, `employeeSource` (`builtin`/`custom`), instruction digest and `skills`.
 
@@ -150,8 +157,8 @@ Each child prompt includes its seat's employee name/instructions and explicitly 
 
 - **Independent planning/review**: `plan`/`integrate`/`review` without a plan/review object spawn Atlas-owned read-only children. Authored pass plans/reviews are rejected by default (`allowAuthored` is degraded opt-in only).
 - **Inherited route**: omit `route` to inherit the main conversation's current model; optional `route`/`roles`/lane `assign` override.
-- **Budget and duplicate protection**: `maxAgents` (default 16) caps started children for a run; duplicate plan/review for the same version is rejected before spawning.
-- **Atomic failures**: validation, route and start failures restore the pre-call run snapshot and do not create phantom revisions. Outputs are sanitized to lossless JSON.
+- **Budget and duplicate protection**: `maxAgents` (default 16) caps every started child attempt for a run, including started children whose outputs are rejected and rolled back; duplicate plan/review for the same version is rejected before spawning. Per-run attempt counts survive plugin reloads.
+- **Atomic failures**: validation, route and start failures restore the pre-call run snapshot and do not create phantom revisions or phantom `run.spawns` records. A child that was already started is still charged to the durable attempt budget. Outputs are sanitized to lossless JSON.
 - **Tool guard**: Planner/Reviewer may use `read`, `glob`, `grep`, `read_image`, `skill` and Atlas worker read/report; Workers may use `atlas_worker_read/write/report`, `read_image`, `skill`. Shell, generic edit/write and nested subagent tools remain denied. Worker writes stay within dispatched files with optimistic SHA-256 checks.
 - **Dedicated worktree**: `new.workspace` optionally binds the run to an absolute existing directory.
 
@@ -167,9 +174,11 @@ The full SHA-256 digest chain remains internal. Only a genuine new `user/message
 
 ## Tools and ops
 
-`workflow_atlas`: `inspect`, `new`, `brief`, `preview_brief`, `confirm_brief`, `classify`, `plan`, `integrate`, `review`, `dispatch`, `accept_work`, `return_work`, `deliver`, `approve_plan`, `reject_plan`, `approve_delivery`, `retrospective`, `request_change`, `abort_plan_review`, `archive`, `save_employee`, `save_company`, `delete_employee`, `delete_company`.
+`workflow_atlas`: `inspect`, `new`, `brief`, `preview_brief`, `confirm_brief`, `classify`, `plan`, `integrate`, `review`, `dispatch`, `accept_work`, `return_work`, `deliver`, `approve_plan`, `reject_plan`, `approve_delivery`, `retrospective`, `request_change`, `abort_plan_review`, `archive`, `rebind_workspace`, `save_employee`, `save_company`, `delete_employee`, `delete_company`.
 
 `archive` accepts `{run, expectedRevision, reason}`. It marks an obsolete run with `archivedAt`/`archiveReason` and bumps its revision. Archived runs disappear from the Dock/`GET /runs` and `inspect`'s active list, but remain in `/history` and on disk for audit. A run with active child Agents cannot be archived.
+
+`rebind_workspace` accepts an existing absolute `workspace` path while the run is still in `align` or `branch` and no Atlas child is active. Use it to move an unstarted planning run to a dedicated worktree without recreating the run.
 
 Child tools: `atlas_worker_read`, `atlas_worker_write`, `atlas_worker_report`.
 
@@ -196,12 +205,12 @@ The same popup also includes a **Choose main leader** group listing every Atlas 
 3. `classify`. The run pauses with `staffing.status = "pending"`. No child is spawned.
 4. User confirms/edits **Planner + Worker + independent Reviewer** and each seat's skills in the dock → `staffing.status = "confirmed"`.
 5. `plan` each lane uses that lane's confirmed Planner; `integrate` uses the lead lane's Planner; dispatch uses the confirmed Worker. Children receive their own seat's employee and skills.
-6. `review` each lane with its assigned independent Reviewer employee.
+6. `review` each lane with its assigned independent Reviewer employee. A `changes` verdict revises only the affected lane (and any stale Lead integration). Once all branch plans pass, `integrate` the Lead plan and `review` it with its independent Reviewer.
 7. User sends readable plan approval → `approve_plan` → `dispatch` → inspect report → `accept_work`/`return_work`.
 8. `deliver` → user sends readable delivery sentence → `approve_delivery`.
 9. `retrospective` closes the run.
 
-Run files are `<dataDir>/runs/<id>.json`; persistent per-conversation leader selections are in `<dataDir>/leader-selections.json`; revisions/events are in `<dataDir>/ledger/`. Every model mutation takes `expectedRevision`. User-driven staffing confirmation increments revision too and invalidates any stale expected revision held by the model.
+Run files are `<dataDir>/runs/<id>.json`; persistent per-conversation leader selections are in `<dataDir>/leader-selections.json`; durable per-run child attempt totals are in `<dataDir>/agent-attempts.json`; revisions/events are in `<dataDir>/ledger/`. Every model mutation takes `expectedRevision`. User-driven staffing confirmation increments revision too and invalidates any stale expected revision held by the model.
 
 ## Configuration
 
@@ -241,7 +250,7 @@ Only the live running summary uses DSH's animation tokens with a masked glyph sh
 npm test
 ```
 
-State-machine smoke tests, Host adapter tests (auto harness covers legacy flow, persistent/clearable user-selected leader, independent leader without a company preset, manual staffing pending/confirm/blocking, custom employees/companies and skills, local model/Skill auto-discovery, employee route and company budget enforcement, HTTP CRUD, audit history, atomic export/import conflicts, strict route and self-review rejection, rollback, worker guard) and Client tests (manifest, native styling, shimmers, dock settings/refresh controls, single /atlas command menu and icons, leader selector and clear action, Planner/Worker/Reviewer staffing editor, composer handoff, idle persistence, full settings management editors with local-catalog selectors, audit-history rendering and import panel flow).
+State-machine smoke tests, Host adapter tests (auto harness covers legacy flow, persistent/clearable user-selected leader, independent leader without a company preset, manual staffing pending/confirm/blocking, custom employees/companies and skills, local model/Skill auto-discovery, employee route and company budget enforcement, HTTP CRUD, audit history, atomic export/import conflicts, strict route and self-review rejection, rollback, durable child-attempt accounting and reloads, lane-scoped review revision, Lead re-integration, worker guard) and Client tests (manifest, native styling, shimmers, dock settings/refresh controls, single /atlas command menu and icons, leader selector and clear action, Planner/Worker/Reviewer staffing editor, composer handoff, idle persistence, full settings management editors with local-catalog selectors, audit-history rendering and import panel flow).
 
 ## Known limits / next slice
 

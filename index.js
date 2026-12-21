@@ -65,6 +65,16 @@ export function apply(ctx, rawConfig = {}) {
       for (const [sessionId, selection] of Object.entries(saved.sessions)) leaderSelections[sessionId] = selection;
     }
   } catch { /* first launch or unreadable selections: leader selection starts empty */ }
+  const agentAttemptsFile = join(dataDir, 'agent-attempts.json');
+  let agentAttempts = Object.create(null);
+  try {
+    const saved = JSON.parse(readFileSync(agentAttemptsFile, 'utf8'));
+    if (saved?.version === 1 && saved.attempts && typeof saved.attempts === 'object' && !Array.isArray(saved.attempts)) {
+      for (const [runId, count] of Object.entries(saved.attempts)) {
+        if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(runId) && Number.isInteger(count) && count >= 0) agentAttempts[runId] = count;
+      }
+    }
+  } catch { /* first launch or unreadable counters: recorded run.spawns is the fallback */ }
   const runsDir = join(dataDir, 'runs');
   mkdirSync(runsDir, { recursive: true });
   const ledgerDir = join(dataDir, 'ledger');
@@ -88,12 +98,21 @@ export function apply(ctx, rawConfig = {}) {
         if (!Array.isArray(run.spawns)) run.spawns = [];
         if (!Array.isArray(run.reviewRuns)) run.reviewRuns = [];
         runs.set(run.id, run);
-        spawnCounts.set(run.id, run.spawns.length);
+        // Keep charging attempts whose children started but whose outputs were
+        // rejected and rolled back from run.spawns. The sidecar survives reloads.
+        const counted = Math.max(run.spawns.length, agentAttempts[run.id] ?? 0);
+        agentAttempts[run.id] = counted;
+        spawnCounts.set(run.id, counted);
       }
     } catch { /* ignore corrupt run files; they stay on disk for inspection */ }
   }
   function persist(run) {
     A.saveRun(dataDir, run);
+  }
+  function persistAgentAttempt(runId, count) {
+    const attempts = { ...agentAttempts, [runId]: count };
+    A.saveAtomic(agentAttemptsFile, JSON.stringify({ version: 1, attempts }, null, 2) + '\n');
+    agentAttempts = attempts;
   }
   function persistLeaderSelections() {
     A.saveAtomic(leaderSelectionsFile, JSON.stringify({ version: 1, sessions: leaderSelections }, null, 2) + '\n');
@@ -237,7 +256,7 @@ export function apply(ctx, rawConfig = {}) {
       const text = [
         'Workflow Atlas UI event: the user confirmed the staffing team in the dock. This confirms staffing only; it is not a plan or delivery approval, and this message is not a human confirmation sentence.',
         `Run ${run.id} — ${run.title}; revision ${run.revision}; stage ${run.stage}.\nConfirmed team:\n${team}`,
-        'Continue this run immediately without asking the user to confirm staffing again. Inspect the run if needed, then call workflow_atlas plan for every lane that still has no plan, and review each planned lane with its confirmed independent Reviewer. If a review returns changes, call plan again to revise the lane using the independent review findings, then review again. Only advance while Atlas says the next step is allowed.',
+        'Continue this run immediately without asking the user to confirm staffing again. Inspect the run if needed, then call workflow_atlas plan for every lane that still has no plan, and review each planned lane with its confirmed independent Reviewer. If a review returns changes, revise only the lanes marked changes-requested: call plan for a branch lane or integrate for the Lead lane, using the review findings, then review again. Other passed lanes stay valid unless they are also marked changes-requested; do not redo them. Only advance while Atlas says the next step is allowed.',
         'Stop at the next human approval gate: present its readable sentence and wait for a genuine new message from the user. Never approve for the user, never self-review, and never choose changes to the confirmed staffing yourself.',
       ].join('\n\n');
       agent.followup({
@@ -258,7 +277,7 @@ export function apply(ctx, rawConfig = {}) {
       const text = [
         'Workflow Atlas UI event: the user cancelled the pending plan approval in the dock. No plan is approved; this message is not a human confirmation sentence.',
         `Run ${run.id} — ${run.title}; revision ${run.revision}; stage ${run.stage}. Cancellation reason: ${reason}`,
-        'The run has returned to branch and its lanes are marked changes-requested. Do not ask the user to approve the same plan again and do not automatically re-review an unchanged plan. Acknowledge that the plan was cancelled and was not approved. Ask the user what they want changed, or whether they want to archive the run. If the user already provided revision feedback in the conversation, call workflow_atlas plan to revise the affected lane using that feedback, review the new plan, then stop at the next human approval gate.',
+        'The run has returned to branch and its lanes are marked changes-requested. Do not ask the user to approve the same plan again and do not automatically re-review an unchanged plan. Acknowledge that the plan was cancelled and was not approved. Ask the user what they want changed, or whether they want to archive the run. If the user already provided revision feedback in the conversation, call workflow_atlas plan for a branch lane (or integrate for the Lead lane) to revise the affected plan using that feedback, review the new plan, then stop at the next human approval gate.',
       ].join('\n\n');
       agent.followup({
         id: randomUUID(), role: 'user', content: [{ type: 'text', text }],
@@ -430,9 +449,20 @@ export function apply(ctx, rawConfig = {}) {
       throw new Error(`Could not start ${role}: ${error?.message ?? String(error)}`);
     }
     lease.activation = activation;
+    // A started child is charged even if its output later fails validation and
+    // the run transaction rolls back. Persist before waiting for the result so
+    // a plugin reload cannot restore an already-spent budget.
+    try {
+      persistAgentAttempt(run.id, spent + 1);
+    } catch (error) {
+      leases.delete(childId);
+      clearTimeout(timer);
+      try { await activation.dispose?.(); } catch { /* abandoning this start */ }
+      throw new Error(`Could not record ${role} attempt: ${error?.message ?? String(error)}`);
+    }
+    spawnCounts.set(run.id, spent + 1);
     const spawn = { childId, kind, laneId: laneId ?? null, role, agentPreset: config.childPreset, employee: employee?.id ?? null, employeeSource: employee?.source ?? null, employeeDigest: employee?.digest ?? null, skills, route: route ? { ...route } : null, startedAt: now(), finishedAt: null, stopReason: null, reportDelivered: false };
     run.spawns.push(spawn);
-    spawnCounts.set(run.id, spent + 1);
     try {
       const result = await activation.result;
       lease.finished = true;
@@ -633,7 +663,7 @@ export function apply(ctx, rawConfig = {}) {
     description: "Stage-gated Manager–Planner–Worker workflow with an Atlas-owned employee/company roster. ALWAYS inspect first. new requires the user-selected persistent main leader in the Workflow Atlas dock or /atlas menu; never choose a leader for the user. The leader selection stays active across runs until the user changes or clears it and injects its role context into the main conversation. Company is an optional team preset supplying team seats, candidates and budgets; it does not bind the leader. Built-in employees are generic duty profiles with advisory recommendedSkills metadata only; they never bind a skill. After classify, stop for the user to confirm Planner, Worker and independent Reviewer employees and skills in the dock; no child spawns before confirmation. Only skills the user confirms are loaded. Ops: inspect, brief, preview_brief, confirm_brief, classify, archive, plan, integrate, review, dispatch, accept_work, return_work, deliver, approve_plan, reject_plan, approve_delivery, retrospective, request_change, abort_plan_review, new, save_employee, save_company, delete_employee, delete_company. save_employee accepts optional recommendedSkills[] and route{provider,model,effort}; save_company accepts optional budget{maxAgents,maxWorkers}. archive with {run,expectedRevision,reason} hides an obsolete run from the Dock while retaining it in history. Company budgets override global limits for that run. An assigned employee default route is used after explicit lane.assign/config.roles overrides and before the global route. Inside a run never use generic subagent tools; plan/integrate/review without authored objects. Self-authored plans/pass reviews are rejected by default. Children use standard preset for DSH skills. For plan/delivery approval show readable humanConfirmation sentences (never hashes); only a genuine new user message counts.",
     parameters: {
       type: 'object', properties: {
-        op: { type: 'string', enum: ['inspect', 'new', 'brief', 'preview_brief', 'confirm_brief', 'classify', 'plan', 'integrate', 'review', 'dispatch', 'accept_work', 'return_work', 'deliver', 'approve_plan', 'reject_plan', 'approve_delivery', 'retrospective', 'request_change', 'abort_plan_review', 'archive', 'save_employee', 'save_company', 'delete_employee', 'delete_company'] },
+        op: { type: 'string', enum: ['inspect', 'new', 'brief', 'preview_brief', 'confirm_brief', 'classify', 'plan', 'integrate', 'review', 'dispatch', 'accept_work', 'return_work', 'deliver', 'approve_plan', 'reject_plan', 'approve_delivery', 'retrospective', 'request_change', 'abort_plan_review', 'archive', 'save_employee', 'save_company', 'delete_employee', 'delete_company', 'rebind_workspace'] },
         run: { type: 'string' }, expectedRevision: { type: 'integer' },
         title: { type: 'string' }, workspace: { type: 'string', description: 'Optional absolute existing directory, such as a dedicated worktree, that this run may read and write.' }, goal: { type: 'string' },
         acceptance: { type: 'array', items: { type: 'string' } }, constraints: { type: 'array', items: { type: 'string' } }, evidence: { type: 'array', items: { type: 'string' } }, outOfScope: { type: 'array', items: { type: 'string' } },
@@ -692,6 +722,13 @@ export function apply(ctx, rawConfig = {}) {
             const patch = {}; for (const k of ['goal', 'acceptance', 'constraints', 'evidence', 'outOfScope']) if (args[k] !== undefined) patch[k] = args[k];
             result = A.editBrief(run, patch, args.expectedRevision); break;
           }
+          case 'rebind_workspace': {
+            // 把一次尚未进入执行的运行绑定到已存在的专用工作树（AGENTS.md 要求开发在独立 worktree 内进行）。
+            if (!['align', 'branch'].includes(run.stage)) throw new Error('Workspace can only be rebound before execution.');
+            if (run.spawns?.some(s => !s.finishedAt)) throw new Error('Cannot rebind the workspace while child agents are running.');
+            run.workspace = A.workspacePath(args.workspace);
+            break;
+          }
           case 'preview_brief': A.previewBrief(run, args.expectedRevision); break;
           case 'confirm_brief': {
             if (!run.briefDraft) throw new Error('Call preview_brief first.');
@@ -734,7 +771,7 @@ export function apply(ctx, rawConfig = {}) {
               const lead = run.lanes.find(l => l.role === 'lead');
               if (!lead) throw new Error('No lead lane in this run.');
               if (run.lanes.some(l => l.role !== 'lead' && !l.plan)) throw new Error('All branch lanes need plans before integration.');
-              if (lead.plan && lead.review?.version === lead.plan.version) throw new Error('The lead plan is already integrated and reviewed. Review remaining lanes or request changes instead of spawning another lead planner.');
+              if (lead.plan && lead.review?.version === lead.plan.version && lead.review.outcome !== 'changes') throw new Error('The lead plan is already integrated and passed review. Review remaining lanes or request changes instead of spawning another lead planner.');
               const assignment = roleContext('planner', lead, run);
               const route = routeFor(lead, 'lead', assignment.route);
               const { result: child } = await spawnChild(exec, { kind: 'planner', laneId: lead.id, run, role: 'lead-planner', route, prompt: `${assignment.text}\n\n${leadPrompt(run)}`, schema: PLAN_SCHEMA, timeoutMs: config.timeoutMs, employee: assignment.employee, skills: assignment.skills });
@@ -891,11 +928,13 @@ export function apply(ctx, rawConfig = {}) {
            : 'Produce a concrete, testable plan inside your lane scope. Read files in the workspace only if needed.',
       'Treat brief evidence as claims to verify, not as facts. Read the actual files and report corrections or uncertainties in questions/evidence. Do not silently design around an assumption you could check.',
       'The plan.scope array MUST contain only concrete repository-relative file paths taken from the approved write scope; never put prose, tasks, descriptions, wildcards or absolute paths in scope. A path can be in scope without being modified.',
-      'When ready, call the structured_output tool with one JSON object matching the schema: summary, approach, scope[], questions[] (use [] if none), evidence[], tests[]. Keep each evidence/test item concise (<=500 characters) and put long explanations in approach. Do not finish with a plain text answer: only the structured_output tool call counts as your result.',
+      'When ready, call the structured_output tool with one JSON object matching the schema: summary, approach, scope[], questions[] (use [] if none), evidence[], tests[]. Keep each evidence/test item concise (<=500 characters) and keep approach under 3000 characters: this is a plan, not an audit document; read only what is needed. Do not finish with a plain text answer: only the structured_output tool call counts as your result.',
     ];
-    if (!lead && lane.review?.findings?.length) {
+    if (lane.review?.findings?.length) {
       lines.push(`Previous independent review returned "${lane.review.outcome}" for the prior plan version. Findings:\n${lane.review.findings.map(finding => `- ${finding}`).join('\n')}\nReview checks:\n${(lane.review.checks ?? []).map(check => `- ${check}`).join('\n')}`);
-      lines.push('Revise the plan to address every finding explicitly. Do not ignore or merely restate the objection; name the concrete authoritative evidence source and responsible role/step for each acceptance criterion. Keep the same approved lane scope and constraints.');
+      lines.push(lead
+        ? 'Revise the integrated plan to address every finding explicitly. Keep every branch contribution and shared contract current, and name the concrete authoritative evidence source and responsible role/step for each acceptance criterion. Do not ignore or merely restate the objection.'
+        : 'Revise the plan to address every finding explicitly. Do not ignore or merely restate the objection; name the concrete authoritative evidence source and responsible role/step for each acceptance criterion. Keep the same approved lane scope and constraints.');
     }
     return lines.join('\n\n');
   }

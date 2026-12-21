@@ -126,8 +126,13 @@ export function classify(run,{tier,lanes,expected}) {
 export function setPlan(run,{laneId,plan,expected,revise=false}) {
   bump(run,expected);const lane=run.lanes.find(l=>l.id===laneId);if(!lane||(run.stage!=='branch'&&!(revise&&run.stage==='lead_review')))throw new Error('Unknown lane or stage');
   if(lane.plan&&!revise&&lane.status!=='changes-requested')throw new Error('Lane already has a current plan; pass revise:true to replace it');
-  const previousReview=lane.review;
-  const normalized=normalizePlan(plan,run,lane);lane.plan={version:(lane.plan?.version??0)+1,...normalized};lane.status='planned';lane.review=revise&&run.stage==='lead_review'?previousReview:null;if(lane.review)lane.review.version=lane.plan.version;lane.dispatch=null;
+  const normalized=normalizePlan(plan,run,lane);lane.plan={version:(lane.plan?.version??0)+1,...normalized};lane.status='planned';lane.review=null;lane.dispatch=null;
+  if(lane.role!=='lead'){
+    // The integrated plan was based on the previous branch plans. It must be
+    // regenerated after any branch plan changes; unrelated branch reviews stay valid.
+    const lead=run.lanes.find(l=>l.role==='lead');
+    if(lead?.plan){lead.status='changes-requested';if(lead.review?.outcome!=='changes')lead.review=null;}
+  }
   run.stage = 'branch';
   return run;
 }
@@ -136,7 +141,9 @@ export function normalizePlan(plan,run,lane) {
   word(plan.summary,'plan summary',12000);const approach=typeof plan.approach==='string'?plan.approach.slice(0,12000):'';
   if(plan.questions===undefined||!Array.isArray(plan.questions))throw new Error('Open questions must be an explicit array; use the fixed phrase if there are none');
   for(const q of plan.questions)if(typeof q!=='string'||!q.trim())throw new Error('Questions must be non-empty strings');
-  const scope=plan.scope===undefined?(lane.role==='lead'?[]:clone(lane.scope)):words(plan.scope,'plan scope');for(const s of scope)normalizePath(s);
+  // 计划范围与 classify 的 lane scope 同为仓库相对路径，使用相同的单条路径上限；
+  // 默认 80 字符会误拒绝真实存在的长路径（例如 .../feature/playlist/PlaylistViewModel.kt）。
+  const scope=plan.scope===undefined?(lane.role==='lead'?[]:clone(lane.scope)):words(plan.scope,'plan scope',120);for(const s of scope)normalizePath(s);
   if(lane.role!=='lead'){if(!scope.length||scope.some(s=>!within(s,lane.scope)))throw new Error('Plan write scope must stay inside approved lane scope');}
   else if(!disjoint([...new Set(run.lanes.flatMap(l=>l.role==='lead'?l.scope:l.scope))]))throw new Error('Scopes must be disjoint');
   const out={summary:plan.summary,approach,scope,questions:plan.questions,evidence:words(plan.evidence??[],'evidence',500,true),deps:words(plan.deps??[],'deps',100,true),tests:words(plan.tests??[],'tests',500,true)};
@@ -170,7 +177,16 @@ export function acceptReview(run,{laneId,review,expected}) {
   if(!reviewing||!lane?.plan||!Number.isInteger(review.version)||review.version!==version)throw new Error('Review must target current lane plan version');
   lane.review={version,outcome:review.outcome,actor:word(review.actor,'reviewer',240),source:review.source==='spawned'?'spawned':'authored',findings:words(review.findings??[],'findings',2000,true),checks:words(review.checks??[],'checks',2000,true),at:now()};
   if(review.mode==='advisory')return run;
-  if(review.outcome==='changes'){for(const l of run.lanes)l.status='changes-requested';run.stage='branch';run.planVersion=0;run.approval=null;return run;}
+  if(review.outcome==='changes'){
+    lane.status='changes-requested';
+    if(lane.role!=='lead'){
+      // A changed branch makes an existing integration stale; independent lanes
+      // keep their plans and valid pass reviews instead of all being restarted.
+      const lead=run.lanes.find(l=>l.role==='lead');
+      if(lead?.plan){lead.status='changes-requested';if(lead.review?.outcome!=='changes')lead.review=null;}
+    }
+    run.stage='branch';run.planVersion=0;run.approval=null;return run;
+  }
   if(review.outcome!=='pass')throw new Error('Reviewer verdict must be pass, changes or advisory');
   if(review.actor===lane.assign?.label)throw new Error('Reviewer cannot be the same live identity as implementer');
   const required=run.lanes.filter(l=>l.role!=='lead');
@@ -184,7 +200,7 @@ export function acceptReview(run,{laneId,review,expected}) {
     run.stage='human_plan';
   }else{
     run.approval=null;
-    run.stage=ready?'branch':'lead_review';
+    run.stage=ready?'lead_review':'branch';
   }
   return run;
 }
@@ -265,7 +281,7 @@ export function requestChange(run,{expected,title,reason,scope,actor='main'}) {
   bump(run,expected);if(run.deferred)throw new Error('A change is already pending');
   if(!['execute','deliver','retrospective','done'].includes(run.stage))throw new Error('Only approved work can receive a change request');
   if(run.lanes.some(l=>l.dispatch?.active))throw new Error('A worker is still running; finish or return it before requesting a change');
-  const normalized=words(scope,'scope').map(x=>normalizePath(x,true));
+  const normalized=words(scope,'scope',120).map(x=>normalizePath(x,true));
   const intersects=l=>l.role==='lead'||l.scope.some(s=>normalized.some(t=>s.toLowerCase()===t.toLowerCase()||s.toLowerCase().startsWith(t.toLowerCase()+'/')||t.toLowerCase().startsWith(s.toLowerCase()+'/')))||(l.plan?.scope??[]).some(p=>normalized.some(t=>p.toLowerCase()===t.toLowerCase()||p.toLowerCase().startsWith(t.toLowerCase()+'/')));
   const affected=run.lanes.filter(intersects);
   if(!affected.some(l=>l.role!=='lead'))throw new Error('Name at least one file or directory owned by an implementing lane');
@@ -276,8 +292,19 @@ export function requestChange(run,{expected,title,reason,scope,actor='main'}) {
 }
 export function nextAction(run) {
   if(run.stage==='align')return run.briefDraft?'Confirm the brief in your own message, then classify':'Fill and preview the brief';
-  if(run.stage==='branch')return run.deferred?'Replan and review affected lanes; integrate':'Write branch plans; integrate if a Lead exists';
-  if(run.stage==='lead_review')return 'Review current lane plans; approve individual reviewed scope or return changes';
+  if(run.stage==='branch'){
+    if(run.deferred)return 'Replan and review affected lanes; integrate';
+    const pending=run.lanes.filter(l=>l.role!=='lead'&&(!l.plan||l.status==='changes-requested'||l.status==='stale')).map(l=>l.id);
+    const lead=run.lanes.find(l=>l.role==='lead');
+    if(pending.length)return `Plan or revise only affected lanes (${pending.join(', ')}), then review them and integrate the Lead plan`;
+    if(lead?.plan&&lead.status==='changes-requested')return 'Branch plans are current; re-integrate the Lead plan, then review it';
+    return 'Review current branch plans; integrate the Lead plan after they pass';
+  }
+  if(run.stage==='lead_review'){
+    const lead=run.lanes.find(l=>l.role==='lead');
+    if(lead?.plan&&lead.status==='changes-requested')return 'Re-integrate the Lead plan from the current branch plans, then review it';
+    return lead?.plan?'Review the integrated Lead plan before human approval':'Branch plans passed review; integrate the Lead plan';
+  }
   if(run.stage==='human_plan')return 'User must confirm the exact plan version and digest';
   if(run.stage==='execute')return 'Dispatch only approved scope; inspect evidence, accept or return work';
   if(run.stage==='deliver')return 'User must confirm the delivery digest';
