@@ -168,16 +168,31 @@ export const BUILTIN_COMPANIES = Object.freeze({
 });
 
 export function createOrganization(file) {
-  const empty = () => ({ version: 1, employees: {}, companies: {} });
+  const empty = () => ({ version: 1, employees: {}, companies: {}, routes: {} });
   let stored = empty();
   if (existsSync(file)) {
     try {
       const read = JSON.parse(readFileSync(file, 'utf8'));
-      if (read?.version === 1 && typeof read.employees === 'object' && typeof read.companies === 'object') stored = read;
+      if (read?.version === 1 && typeof read.employees === 'object' && typeof read.companies === 'object') {
+        const routes = {};
+        if (read.routes && typeof read.routes === 'object' && !Array.isArray(read.routes)) {
+          for (const [id, value] of Object.entries(read.routes)) {
+            if (!Object.hasOwn(BUILTIN_ROLES, id)) continue;
+            try { const next = route(value); if (next) routes[id] = next; } catch { /* ignore invalid override */ }
+          }
+        }
+        stored = { ...read, routes };
+      }
     } catch { /* corrupt user data is left inspectable at the path; built-ins still work */ }
   }
   const persist = () => saveAtomic(file, JSON.stringify(stored, null, 2) + '\n');
-  const employees = () => ({ ...builtin(), ...stored.employees });
+  const employees = () => {
+    const all = { ...builtin(), ...stored.employees };
+    for (const [id, override] of Object.entries(stored.routes ?? {})) {
+      if (Object.hasOwn(BUILTIN_ROLES, id) && all[id]) all[id] = { ...all[id], route: { ...override } };
+    }
+    return all;
+  };
   const companies = () => ({ ...BUILTIN_COMPANIES, ...stored.companies });
   const employee = id => employees()[id];
   const getCompany = id => companies()[id];
@@ -189,6 +204,21 @@ export function createOrganization(file) {
     getEmployee: employee,
     getCompany,
     saveEmployee(input) {
+      // A route-only patch lets the UI change any position's default model
+      // without making built-in instructions, skills or identity editable.
+      if (input && typeof input === 'object' && !Array.isArray(input) && Object.hasOwn(input, 'id')
+        && Object.keys(input).every(key => key === 'id' || key === 'route')) {
+        const id = slug(input.id, 'employee.id');
+        const normalized = route(input.route);
+        if (Object.hasOwn(BUILTIN_ROLES, id)) {
+          if (normalized) stored.routes[id] = normalized; else delete stored.routes[id];
+        } else if (stored.employees[id]) {
+          if (normalized) stored.employees[id].route = normalized; else delete stored.employees[id].route;
+        } else {
+          throw new Error(`Unknown employee: ${id}`);
+        }
+        persist(); return employeeOut(employee(id));
+      }
       const next = makeEmployee(input);
       stored.employees[next.id] = next; persist(); return employeeOut(next);
     },
@@ -201,6 +231,7 @@ export function createOrganization(file) {
         format: 'workflow-atlas-organization', version: 1, exportedAt: new Date().toISOString(),
         employees: Object.values(stored.employees).map(employeeOut),
         companies: Object.values(stored.companies).map(companyOut),
+        routes: Object.fromEntries(Object.entries(stored.routes ?? {}).map(([id, value]) => [id, { ...value }])),
       };
     },
     importData(payload, { mode = 'merge' } = {}) {
@@ -222,8 +253,17 @@ export function createOrganization(file) {
         if (Object.hasOwn(candidateCompanies, next.id)) throw new Error(`Company id conflict during ${mode}: "${next.id}"`);
         candidateCompanies[next.id] = next;
       }
+      const candidateRoutes = mode === 'replace' ? {} : { ...(stored.routes ?? {}) };
+      if (payload.routes !== undefined) {
+        if (!payload.routes || typeof payload.routes !== 'object' || Array.isArray(payload.routes)) throw new Error('Import routes must be an object of built-in employee model overrides');
+        for (const [id, value] of Object.entries(payload.routes)) {
+          if (!Object.hasOwn(BUILTIN_ROLES, id)) throw new Error(`Unknown built-in employee override: ${id}`);
+          const normalized = route(value);
+          if (normalized) candidateRoutes[id] = normalized; else delete candidateRoutes[id];
+        }
+      }
       // Every entity validated first; commit memory and disk only after the whole import passes.
-      stored = { version: 1, employees: candidateEmployees, companies: candidateCompanies };
+      stored = { version: 1, employees: candidateEmployees, companies: candidateCompanies, routes: candidateRoutes };
       persist();
       return { mode, employees: Object.keys(candidateEmployees).length, companies: Object.keys(candidateCompanies).length };
     },

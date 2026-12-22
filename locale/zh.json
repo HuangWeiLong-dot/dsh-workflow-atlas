@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Workflow Atlas 工作流图集",
-    "description": "自包含的 DSH Workflow Atlas 插件。内置 33 个跨职能岗位和 6 个 Company 团队预设，也支持自定义员工与公司。员工的 recommendedSkills 仅为参考建议，不会自动绑定、加载 Skills 或确认组队；默认组队只把本机已安装且可供模型调用的推荐项列为可取消的待确认候选，显式绑定的 skills 优先。用户可为当前对话独立选择持久保存的主负责人，其职责上下文立即注入并可随时清除；Company 团队预设可选，仅提供席位、候选员工和预算，不绑定负责人。分类后用户必须为每个 lane 分别确认 Planner、Worker、独立 Reviewer 及 Skills，确认前不会派生子代理。每个 lane 在计划修订与重新评审时复用自己持久的 Planner 和 Reviewer 子代理会话，不同 lane 保持独立上下文。计划评审按 lane 精确失效，已启动的子代理尝试即使在回滚或插件重载后也继续计入预算。包含 Atlas 自有的设置、本机模型与 Skill 读取、运行审计、原子 JSON 导入导出、自然语言人工审批，以及一体化的 /atlas 命令菜单。"
+    "description": "自包含的 DSH Workflow Atlas 插件。内置 33 个跨职能岗位和 6 个 Company 团队预设，也支持自定义员工与公司。每个职位都可以在不修改职责内容的情况下更换默认模型路由。员工的 recommendedSkills 仅为参考建议，不会自动绑定、加载 Skills 或确认组队；默认组队只把本机已安装且可供模型调用的推荐项列为可取消的待确认候选，显式绑定的 skills 优先。用户可为当前对话独立选择持久保存的主负责人，其职责上下文立即注入并可随时清除；Company 团队预设可选，仅提供席位、候选员工和预算，不绑定负责人。分类后用户必须为每个 lane 分别确认 Planner、Worker、独立 Reviewer 及 Skills，确认前不会派生子代理。每个 lane 在计划修订与重新评审时复用自己持久的 Planner 和 Reviewer 子代理会话，不同 lane 保持独立上下文。计划评审按 lane 精确失效，已启动的子代理尝试即使在回滚或插件重载后也继续计入预算。包含 Atlas 自有的设置、本机模型与 Skill 读取、运行审计、原子 JSON 导入导出、自然语言人工审批，以及一体化的 /atlas 命令菜单。"
   }
 }

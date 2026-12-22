@@ -70,10 +70,10 @@ window.__ModuleLoader__.load({
 
     const SETTINGS_COPY = {
       en: {
-        title: 'Workflow Atlas teams', desc: 'Define the employees and companies your workflow can use. Skills come from the DSH skills installed on this machine. Built-in entries are read-only templates; duplicate one to customize it.',
+        title: 'Workflow Atlas teams', desc: 'Define the employees and companies your workflow can use. Skills come from the DSH skills installed on this machine. Built-in role text is read-only, but every position can change its default model; duplicate a template to customize the rest.',
         companies: 'Companies', employees: 'Employees', newCompany: 'New company', newEmployee: 'New employee', loading: 'Loading organization…', refresh: 'Refresh', retry: 'Retry',
         builtin: 'Built-in', custom: 'Custom', edit: 'Edit', duplicate: 'Duplicate', delete: 'Delete', confirmCompany: 'Delete company "{name}"?', confirmEmployee: 'Delete employee "{name}"?',
-        saved: 'Saved.', readOnly: 'Built-in template · read-only', noCompanies: 'No companies yet.', noEmployees: 'No employees yet.', noSkillsFound: 'No installed skills discovered yet. Refresh or install skills through DSH first.',
+        saved: 'Saved.', readOnly: 'Built-in template · role text read-only', changeModel: 'Change model', modelOnlyTitle: 'Change default model', modelOnlyHint: 'Changes the service model for future child agents. Planner/Reviewer threads already created in a run keep the model they started with.', noCompanies: 'No companies yet.', noEmployees: 'No employees yet.', noSkillsFound: 'No installed skills discovered yet. Refresh or install skills through DSH first.',
         employeeId: 'Employee ID', name: 'Name', description: 'Description', instructions: 'Role instructions', skills: 'Recommended skills', advisoryLabel: 'Suggested skills · advisory only', recommended: 'recommended', recommendedMissing: 'not available on this machine', save: 'Save', saving: 'Saving…', cancel: 'Cancel', idHint: 'lowercase letters, digits, hyphens; cannot be changed later',
         companyId: 'Company ID', leader: 'Main leader', teamLeaderDefault: 'Default team leader', members: 'Members', seats: 'Default seats', selectLeader: 'Select a main leader', selectMember: 'Select at least one employee',
         seatPlanner: 'Planner', seatLead: 'Lead', seatReviewer: 'Reviewer', seatFrontend: 'Frontend', seatBackend: 'Backend', seatModule: 'Module', defaultSeat: 'Default (inherit)', none: 'Not set',
@@ -88,10 +88,10 @@ window.__ModuleLoader__.load({
         export: 'Export JSON', imported: 'Import JSON', importTitle: 'Import organization JSON', importHint: 'Paste an exported Workflow Atlas organization JSON. Built-ins stay read-only. Every incoming employee and company is validated before anything is written.', importMode: 'Import mode', merge: 'Merge — reject ID conflicts', replace: 'Replace all custom entries', importConfirm: 'Validate & import', importing: 'Importing…', importDone: 'Imported: {employees} custom employees, {companies} companies.', exported: 'Export downloaded.', importInvalid: 'Paste valid JSON first.', close: 'Close', noSkillsPicked: 'no extra skills', backupAvailable: 'Previous version backup available (organization.json.last).', noBackup: 'No previous version backup yet.',
       },
       zh: {
-        title: 'Workflow Atlas 团队', desc: '定义工作流可用的员工与公司。Skills 来自本机实际安装的 DSH Skill 目录。内置条目是只读模板，可复制后自定义。',
+        title: 'Workflow Atlas 团队', desc: '定义工作流可用的员工与公司。Skills 来自本机实际安装的 DSH Skill 目录。内置模板的职责内容只读，但每个职位都可以更换默认模型；其余内容仍可复制后自定义。',
         companies: '公司 / 团队', employees: '员工', newCompany: '新建公司', newEmployee: '新建员工', loading: '正在读取组织数据…', refresh: '刷新', retry: '重试',
         builtin: '内置', custom: '自定义', edit: '编辑', duplicate: '复制', delete: '删除', confirmCompany: '确认删除公司「{name}」吗？', confirmEmployee: '确认删除员工「{name}」吗？',
-        saved: '已保存。', readOnly: '内置模板 · 只读', noCompanies: '还没有公司。', noEmployees: '还没有员工。', noSkillsFound: '还没有发现已安装的 Skills。请先刷新或通过 DSH 安装 Skill。',
+        saved: '已保存。', readOnly: '内置模板 · 职责内容只读', changeModel: '换模型', modelOnlyTitle: '更换默认模型', modelOnlyHint: '只修改该职位今后派生子代理时使用的模型。本次运行中已经创建的 Planner/Reviewer 线程仍保留启动时的模型。', noCompanies: '还没有公司。', noEmployees: '还没有员工。', noSkillsFound: '还没有发现已安装的 Skills。请先刷新或通过 DSH 安装 Skill。',
         employeeId: '员工 ID', name: '名字', description: '简介', instructions: '岗位职责与工作准则', skills: '推荐 Skills', advisoryLabel: '建议 Skills · 仅供参考', recommended: '推荐', recommendedMissing: '本机不可用', save: '保存', saving: '保存中…', cancel: '取消', idHint: '小写字母、数字、连字符；保存后不可修改 ID',
         companyId: '公司 ID', leader: '主负责人', teamLeaderDefault: '团队默认负责人', members: '成员', seats: '默认席位映射', selectLeader: '请选择主负责人', selectMember: '请至少选择一名员工',
         seatPlanner: '规划', seatLead: '整合规划', seatReviewer: '独立评审', seatFrontend: '前端', seatBackend: '后端', seatModule: '通用模块', defaultSeat: '默认（继承）', none: '未指定',
@@ -860,7 +860,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function EmployeeEditor({ initial, editing, organization, t, onCancel, onSave, saving, error }) {
+    function EmployeeEditor({ initial, editing, routeOnly = false, organization, t, onCancel, onSave, saving, error }) {
       const [draft, setDraft] = useState(() => ({ id: initial?.id ?? '', name: initial?.name ?? '', description: initial?.description ?? '', instructions: initial?.instructions ?? '', skills: [...(initial?.skills ?? [])], route: { provider: initial?.route?.provider ?? '', model: initial?.route?.model ?? '', effort: initial?.route?.effort ?? '' } }));
       const installed = organization?.installedSkills ?? [];
       const selectable = installed.filter(skill => skill.modelInvocable !== false);
@@ -928,10 +928,21 @@ window.__ModuleLoader__.load({
       );
       const submit = event => {
         event.preventDefault(); if (!valid || saving) return;
+        if (routeOnly) { onSave({ id: draft.id, route: { ...draft.route } }); return; }
         const payload = { ...draft, route: { ...draft.route } };
         if (!payload.route.provider.trim() && !payload.route.model.trim()) delete payload.route;
         onSave(payload);
       };
+      if (routeOnly) return h('form', { className: 'atlas-settings-form', onSubmit: submit },
+        h('h3', null, t.modelOnlyTitle),
+        h('span', { className: 'atlas-settings-hint' }, t.modelOnlyHint),
+        routeEditor,
+        error ? h('div', { className: 'atlas-note', 'data-error': 'true', role: 'alert' }, error) : null,
+        h('div', { className: 'atlas-form-actions' },
+          h('button', { type: 'submit', className: 'atlas-btn', 'data-primary': 'true', disabled: !valid || saving }, saving ? t.saving : t.save),
+          h('button', { type: 'button', className: 'atlas-btn', onClick: onCancel, disabled: saving }, t.cancel),
+        ),
+      );
       return h('form', { className: 'atlas-settings-form', onSubmit: submit },
         h('h3', null, editing ? t.editEmployeeTitle : t.newEmployeeTitle),
         h('div', { className: 'atlas-local-read', 'data-local-read': 'true' },
@@ -1246,7 +1257,7 @@ window.__ModuleLoader__.load({
         ),
       ) : null;
       const editorView = editor ? (editor.kind === 'employee'
-        ? h(EmployeeEditor, { key: `employee-${editor.mode}-${editor.original?.id ?? 'new'}`, initial: editor.original, editing: editor.mode === 'edit', organization: data, t, onCancel: () => { setEditor(null); setEditorError(null); }, onSave: saveEmployee, saving, error: editorError })
+        ? h(EmployeeEditor, { key: `employee-${editor.mode}-${editor.original?.id ?? 'new'}`, initial: editor.original, editing: editor.mode === 'edit', routeOnly: editor.mode === 'model', organization: data, t, onCancel: () => { setEditor(null); setEditorError(null); }, onSave: saveEmployee, saving, error: editorError })
         : h(CompanyEditor, { key: `company-${editor.mode}-${editor.original?.id ?? 'new'}`, initial: editor.original, editing: editor.mode === 'edit', organization: data, t, onCancel: () => { setEditor(null); setEditorError(null); }, onSave: saveCompany, saving, error: editorError })) : null;
       const companyCards = companies.map(company => {
         const custom = company.source === 'custom';
@@ -1279,6 +1290,7 @@ window.__ModuleLoader__.load({
             ) : h('p', { className: 'atlas-entity-meta' }, t.noSkills),
           employee.route ? h('p', { className: 'atlas-entity-meta' }, `${t.routeTitle} · ${employee.route.provider} / ${employee.route.model}${employee.route.effort ? ` / ${employee.route.effort}` : ''}`) : null,
           h('div', { className: 'atlas-entity-actions' },
+            h('button', { type: 'button', className: 'atlas-btn', 'data-action': 'change-model', onClick: () => open('employee', 'model', employee) }, t.changeModel),
             custom ? h('button', { type: 'button', className: 'atlas-btn', onClick: () => open('employee', 'edit', employee) }, t.edit) : null,
             h('button', { type: 'button', className: 'atlas-btn', onClick: () => open('employee', 'duplicate', employee) }, t.duplicate),
             custom ? h('button', { type: 'button', className: 'atlas-btn', 'data-danger': 'true', onClick: () => remove('employee', employee) }, t.delete) : null,

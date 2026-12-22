@@ -629,6 +629,30 @@ test('organization export/import validates atomically, rejects merge conflicts a
   } finally { rmSync(h.dir, { recursive: true, force: true }); }
 });
 
+test('a built-in position can change only its default model route', async () => {
+  const starts = [];
+  const h = makeHost({ subagents: fakeSubagents(starts), config: { allowAuthored: false } });
+  try {
+    const route = { provider: 'deepseek-account', model: 'deepseek-flash', effort: 'high' };
+    let r = await h.call('workflow_atlas', { op: 'save_employee', employee: { id: 'planner', route } });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.employee.source, 'builtin');
+    assert.deepEqual(r.employee.route, route);
+    assert.match(r.employee.instructions, /Planner/);
+    const rejected = await h.call('workflow_atlas', { op: 'save_employee', employee: { id: 'planner', name: 'Hacked' } });
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.error, /read-only/);
+    const { run, r: classified } = await toClassified(h, 'model route patch');
+    const planned = await h.call('workflow_atlas', { op: 'plan', run, laneId: 'ui', expectedRevision: classified.revision });
+    assert.equal(planned.ok, true, planned.error);
+    assert.deepEqual(starts[0].agentOptions, { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' });
+    assert.deepEqual(planned.assignments[0].route, route);
+    const cleared = await h.call('workflow_atlas', { op: 'save_employee', employee: { id: 'planner', route: {} } });
+    assert.equal(cleared.ok, true, cleared.error);
+    assert.equal(cleared.employee.route, undefined);
+  } finally { rmSync(h.dir, { recursive: true, force: true }); }
+});
+
 test('rollback keeps failed validation and failed child starts out of the revision log', async () => {
   const h = makeHost({ subagents: { rootOf: a => a, getProvider: () => 'spawn', startActivation: async () => { throw new Error('planner start exploded'); } }, config: { allowAuthored: false } });
   try {
