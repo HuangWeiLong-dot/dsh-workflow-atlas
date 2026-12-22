@@ -73,7 +73,7 @@ window.__ModuleLoader__.load({
         title: 'Workflow Atlas teams', desc: 'Define the employees and companies your workflow can use. Skills come from the DSH skills installed on this machine. Built-in role text is read-only, but every position can change its default model; duplicate a template to customize the rest.',
         companies: 'Companies', employees: 'Employees', newCompany: 'New company', newEmployee: 'New employee', loading: 'Loading organization…', refresh: 'Refresh', retry: 'Retry',
         builtin: 'Built-in', custom: 'Custom', edit: 'Edit', duplicate: 'Duplicate', delete: 'Delete', confirmCompany: 'Delete company "{name}"?', confirmEmployee: 'Delete employee "{name}"?',
-        saved: 'Saved.', readOnly: 'Built-in template · role text read-only', changeModel: 'Change model', modelOnlyTitle: 'Change default model', modelOnlyHint: 'Changes the service model for future child agents. Planner/Reviewer threads already created in a run keep the model they started with.', noCompanies: 'No companies yet.', noEmployees: 'No employees yet.', noSkillsFound: 'No installed skills discovered yet. Refresh or install skills through DSH first.',
+        saved: 'Saved.', readOnly: 'Built-in template · role text read-only', changeModel: 'Change model', modelOnlyTitle: 'Change default model', modelOnlyHint: 'Changes the service model for future child agents. Planner/Reviewer threads already created in a run keep the model they started with.', allModelsLabel: 'All available models', allModelsPlaceholder: 'Choose any available model', noCompanies: 'No companies yet.', noEmployees: 'No employees yet.', noSkillsFound: 'No installed skills discovered yet. Refresh or install skills through DSH first.',
         employeeId: 'Employee ID', name: 'Name', description: 'Description', instructions: 'Role instructions', skills: 'Recommended skills', advisoryLabel: 'Suggested skills · advisory only', recommended: 'recommended', recommendedMissing: 'not available on this machine', save: 'Save', saving: 'Saving…', cancel: 'Cancel', idHint: 'lowercase letters, digits, hyphens; cannot be changed later',
         companyId: 'Company ID', leader: 'Main leader', teamLeaderDefault: 'Default team leader', members: 'Members', seats: 'Default seats', selectLeader: 'Select a main leader', selectMember: 'Select at least one employee',
         seatPlanner: 'Planner', seatLead: 'Lead', seatReviewer: 'Reviewer', seatFrontend: 'Frontend', seatBackend: 'Backend', seatModule: 'Module', defaultSeat: 'Default (inherit)', none: 'Not set',
@@ -91,7 +91,7 @@ window.__ModuleLoader__.load({
         title: 'Workflow Atlas 团队', desc: '定义工作流可用的员工与公司。Skills 来自本机实际安装的 DSH Skill 目录。内置模板的职责内容只读，但每个职位都可以更换默认模型；其余内容仍可复制后自定义。',
         companies: '公司 / 团队', employees: '员工', newCompany: '新建公司', newEmployee: '新建员工', loading: '正在读取组织数据…', refresh: '刷新', retry: '重试',
         builtin: '内置', custom: '自定义', edit: '编辑', duplicate: '复制', delete: '删除', confirmCompany: '确认删除公司「{name}」吗？', confirmEmployee: '确认删除员工「{name}」吗？',
-        saved: '已保存。', readOnly: '内置模板 · 职责内容只读', changeModel: '换模型', modelOnlyTitle: '更换默认模型', modelOnlyHint: '只修改该职位今后派生子代理时使用的模型。本次运行中已经创建的 Planner/Reviewer 线程仍保留启动时的模型。', noCompanies: '还没有公司。', noEmployees: '还没有员工。', noSkillsFound: '还没有发现已安装的 Skills。请先刷新或通过 DSH 安装 Skill。',
+        saved: '已保存。', readOnly: '内置模板 · 职责内容只读', changeModel: '换模型', modelOnlyTitle: '更换默认模型', modelOnlyHint: '只修改该职位今后派生子代理时使用的模型。本次运行中已经创建的 Planner/Reviewer 线程仍保留启动时的模型。', allModelsLabel: '所有可用模型', allModelsPlaceholder: '选择任意可用模型', noCompanies: '还没有公司。', noEmployees: '还没有员工。', noSkillsFound: '还没有发现已安装的 Skills。请先刷新或通过 DSH 安装 Skill。',
         employeeId: '员工 ID', name: '名字', description: '简介', instructions: '岗位职责与工作准则', skills: '推荐 Skills', advisoryLabel: '建议 Skills · 仅供参考', recommended: '推荐', recommendedMissing: '本机不可用', save: '保存', saving: '保存中…', cancel: '取消', idHint: '小写字母、数字、连字符；保存后不可修改 ID',
         companyId: '公司 ID', leader: '主负责人', teamLeaderDefault: '团队默认负责人', members: '成员', seats: '默认席位映射', selectLeader: '请选择主负责人', selectMember: '请至少选择一名员工',
         seatPlanner: '规划', seatLead: '整合规划', seatReviewer: '独立评审', seatFrontend: '前端', seatBackend: '后端', seatModule: '通用模块', defaultSeat: '默认（继承）', none: '未指定',
@@ -889,11 +889,29 @@ window.__ModuleLoader__.load({
       const selectedGroup = groups.find(group => group.id === draft.route.provider);
       const selectedModel = selectedGroup?.models?.find(model => model.id === draft.route.model);
       const selectedEfforts = selectedModel?.reasoning?.efforts ?? [];
+      const allModels = groups.flatMap(group => (group.models ?? []).map(model => ({
+        provider: group.id, model: model.id, value: JSON.stringify([group.id, model.id]),
+        label: `${group.name && group.name !== group.id ? `${group.name} (${group.id})` : group.id} / ${model.name && model.name !== model.id ? `${model.name} (${model.id})` : model.id}`,
+        efforts: model.reasoning?.efforts?.map(effort => effort.id) ?? [],
+      })));
+      const allModelsValue = allModels.find(item => item.provider === draft.route.provider && item.model === draft.route.model)?.value ?? '';
+      const chooseAllModel = value => {
+        const picked = allModels.find(item => item.value === value);
+        if (!picked) return;
+        setDraft(prev => ({ ...prev, route: { provider: picked.provider, model: picked.model, effort: picked.efforts.includes(prev.route.effort) ? prev.route.effort : '' } }));
+      };
       const providerKnown = groups.some(group => group.id === draft.route.provider);
       const modelKnown = selectedGroup?.models?.some(model => model.id === draft.route.model) ?? false;
       const effortKnown = selectedEfforts.some(effort => effort.id === draft.route.effort);
       const valid = /^[a-z0-9][a-z0-9-]{1,63}$/.test(draft.id) && draft.name.trim() && draft.instructions.trim();
       const routeEditor = groups.length ? h('div', { className: 'atlas-field' }, h('span', { className: 'atlas-field-label' }, t.routeTitle),
+        h('div', { className: 'atlas-field' },
+          h('span', { className: 'atlas-field-label' }, t.allModelsLabel),
+          h(AtlasSelect, { className: 'atlas-select', value: allModelsValue, 'aria-label': t.allModelsLabel, onChange: e => chooseAllModel(e.target.value) },
+            h('option', { value: '' }, t.allModelsPlaceholder),
+            allModels.map(item => h('option', { key: item.value, value: item.value }, item.label)),
+          ),
+        ),
         h('div', { className: 'atlas-form-grid atlas-route-fields' },
           h(AtlasSelect, { className: 'atlas-select', value: draft.route.provider, 'aria-label': t.routeProvider, onChange: e => chooseProvider(e.target.value) },
             h('option', { value: '' }, t.inheritModel),
