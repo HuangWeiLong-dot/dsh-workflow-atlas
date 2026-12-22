@@ -73,7 +73,7 @@ window.__ModuleLoader__.load({
         title: 'Workflow Atlas teams', desc: 'Define the employees and companies your workflow can use. Skills come from the DSH skills installed on this machine. Built-in role text is read-only, but every position can change its default model; duplicate a template to customize the rest.',
         companies: 'Companies', employees: 'Employees', newCompany: 'New company', newEmployee: 'New employee', loading: 'Loading organization…', refresh: 'Refresh', retry: 'Retry',
         builtin: 'Built-in', custom: 'Custom', edit: 'Edit', duplicate: 'Duplicate', delete: 'Delete', confirmCompany: 'Delete company "{name}"?', confirmEmployee: 'Delete employee "{name}"?',
-        saved: 'Saved.', readOnly: 'Built-in template · role text read-only', changeModel: 'Change model', modelOnlyTitle: 'Change default model', modelOnlyHint: 'Changes the service model for future child agents. Planner/Reviewer threads already created in a run keep the model they started with.', allModelsLabel: 'All available models', allModelsPlaceholder: 'Choose any available model', noCompanies: 'No companies yet.', noEmployees: 'No employees yet.', noSkillsFound: 'No installed skills discovered yet. Refresh or install skills through DSH first.',
+        saved: 'Saved.', readOnly: 'Built-in template · role text read-only', changeModel: 'Change model', modelOnlyTitle: 'Change default model', modelOnlyHint: 'Changes the service model for future child agents. Planner/Reviewer threads already created in a run keep the model they started with.', allModelsLabel: 'All available models', noCompanies: 'No companies yet.', noEmployees: 'No employees yet.', noSkillsFound: 'No installed skills discovered yet. Refresh or install skills through DSH first.',
         employeeId: 'Employee ID', name: 'Name', description: 'Description', instructions: 'Role instructions', skills: 'Recommended skills', advisoryLabel: 'Suggested skills · advisory only', recommended: 'recommended', recommendedMissing: 'not available on this machine', save: 'Save', saving: 'Saving…', cancel: 'Cancel', idHint: 'lowercase letters, digits, hyphens; cannot be changed later',
         companyId: 'Company ID', leader: 'Main leader', teamLeaderDefault: 'Default team leader', members: 'Members', seats: 'Default seats', selectLeader: 'Select a main leader', selectMember: 'Select at least one employee',
         seatPlanner: 'Planner', seatLead: 'Lead', seatReviewer: 'Reviewer', seatFrontend: 'Frontend', seatBackend: 'Backend', seatModule: 'Module', defaultSeat: 'Default (inherit)', none: 'Not set',
@@ -91,7 +91,7 @@ window.__ModuleLoader__.load({
         title: 'Workflow Atlas 团队', desc: '定义工作流可用的员工与公司。Skills 来自本机实际安装的 DSH Skill 目录。内置模板的职责内容只读，但每个职位都可以更换默认模型；其余内容仍可复制后自定义。',
         companies: '公司 / 团队', employees: '员工', newCompany: '新建公司', newEmployee: '新建员工', loading: '正在读取组织数据…', refresh: '刷新', retry: '重试',
         builtin: '内置', custom: '自定义', edit: '编辑', duplicate: '复制', delete: '删除', confirmCompany: '确认删除公司「{name}」吗？', confirmEmployee: '确认删除员工「{name}」吗？',
-        saved: '已保存。', readOnly: '内置模板 · 职责内容只读', changeModel: '换模型', modelOnlyTitle: '更换默认模型', modelOnlyHint: '只修改该职位今后派生子代理时使用的模型。本次运行中已经创建的 Planner/Reviewer 线程仍保留启动时的模型。', allModelsLabel: '所有可用模型', allModelsPlaceholder: '选择任意可用模型', noCompanies: '还没有公司。', noEmployees: '还没有员工。', noSkillsFound: '还没有发现已安装的 Skills。请先刷新或通过 DSH 安装 Skill。',
+        saved: '已保存。', readOnly: '内置模板 · 职责内容只读', changeModel: '换模型', modelOnlyTitle: '更换默认模型', modelOnlyHint: '只修改该职位今后派生子代理时使用的模型。本次运行中已经创建的 Planner/Reviewer 线程仍保留启动时的模型。', allModelsLabel: '所有可用模型', noCompanies: '还没有公司。', noEmployees: '还没有员工。', noSkillsFound: '还没有发现已安装的 Skills。请先刷新或通过 DSH 安装 Skill。',
         employeeId: '员工 ID', name: '名字', description: '简介', instructions: '岗位职责与工作准则', skills: '推荐 Skills', advisoryLabel: '建议 Skills · 仅供参考', recommended: '推荐', recommendedMissing: '本机不可用', save: '保存', saving: '保存中…', cancel: '取消', idHint: '小写字母、数字、连字符；保存后不可修改 ID',
         companyId: '公司 ID', leader: '主负责人', teamLeaderDefault: '团队默认负责人', members: '成员', seats: '默认席位映射', selectLeader: '请选择主负责人', selectMember: '请至少选择一名员工',
         seatPlanner: '规划', seatLead: '整合规划', seatReviewer: '独立评审', seatFrontend: '前端', seatBackend: '后端', seatModule: '通用模块', defaultSeat: '默认（继承）', none: '未指定',
@@ -277,6 +277,8 @@ window.__ModuleLoader__.load({
 .atlas-entity-desc{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}
 .atlas-entity-meta{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .atlas-entity-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px}
+.atlas-inline-editor{margin-top:4px}
+.atlas-inline-editor>.atlas-settings-form{padding:10px 12px;background:color-mix(in srgb,var(--dsw-alias-bg-base,#151517) 28%,transparent)}
 .atlas-settings .atlas-btn{height:28px;padding:0 10px}
 .atlas-settings .atlas-btn[data-primary="true"]{border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 20%,var(--dsw-alias-border-l2,rgba(127,127,127,.35)));background:color-mix(in srgb,var(--dsw-alias-label-primary) 10%,var(--dsw-alias-bg-layer-1,#1c1e24));color:var(--dsw-alias-label-primary)}
 .atlas-settings .atlas-btn[data-primary="true"]:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 16%,var(--dsw-alias-bg-layer-1,#1c1e24))}
@@ -895,7 +897,10 @@ window.__ModuleLoader__.load({
         efforts: model.reasoning?.efforts?.map(effort => effort.id) ?? [],
       })));
       const allModelsValue = allModels.find(item => item.provider === draft.route.provider && item.model === draft.route.model)?.value ?? '';
+      const missingModelValue = !allModelsValue && draft.route.provider && draft.route.model ? JSON.stringify([draft.route.provider, draft.route.model]) : '';
+      const modelSelectValue = allModelsValue || missingModelValue;
       const chooseAllModel = value => {
+        if (!value) { setDraft(prev => ({ ...prev, route: { provider: '', model: '', effort: '' } })); return; }
         const picked = allModels.find(item => item.value === value);
         if (!picked) return;
         setDraft(prev => ({ ...prev, route: { provider: picked.provider, model: picked.model, effort: picked.efforts.includes(prev.route.effort) ? prev.route.effort : '' } }));
@@ -905,13 +910,6 @@ window.__ModuleLoader__.load({
       const effortKnown = selectedEfforts.some(effort => effort.id === draft.route.effort);
       const valid = /^[a-z0-9][a-z0-9-]{1,63}$/.test(draft.id) && draft.name.trim() && draft.instructions.trim();
       const routeEditor = groups.length ? h('div', { className: 'atlas-field' }, h('span', { className: 'atlas-field-label' }, t.routeTitle),
-        h('div', { className: 'atlas-field' },
-          h('span', { className: 'atlas-field-label' }, t.allModelsLabel),
-          h(AtlasSelect, { className: 'atlas-select', value: allModelsValue, 'aria-label': t.allModelsLabel, onChange: e => chooseAllModel(e.target.value) },
-            h('option', { value: '' }, t.allModelsPlaceholder),
-            allModels.map(item => h('option', { key: item.value, value: item.value }, item.label)),
-          ),
-        ),
         h('div', { className: 'atlas-form-grid atlas-route-fields' },
           h(AtlasSelect, { className: 'atlas-select', value: draft.route.provider, 'aria-label': t.routeProvider, onChange: e => chooseProvider(e.target.value) },
             h('option', { value: '' }, t.inheritModel),
@@ -944,6 +942,29 @@ window.__ModuleLoader__.load({
         h('span', { className: 'atlas-settings-hint' }, t.modelCatalogEmpty),
         h('span', { className: 'atlas-settings-hint' }, t.routeHint),
       );
+      const modelOnlyRouteEditor = groups.length ? h('div', { className: 'atlas-field' }, h('span', { className: 'atlas-field-label' }, t.routeTitle),
+        h('div', { className: 'atlas-field' },
+          h('span', { className: 'atlas-field-label' }, t.allModelsLabel),
+          h('select', { className: 'atlas-input', value: modelSelectValue, 'aria-label': t.allModelsLabel, onChange: e => chooseAllModel(e.target.value) },
+            h('option', { value: '' }, t.inheritModel),
+            allModels.map(item => h('option', { key: item.value, value: item.value }, item.label)),
+            missingModelValue ? h('option', { value: missingModelValue }, `${draft.route.provider} / ${draft.route.model} · ${t.unavailableRoute}`) : null,
+          ),
+        ),
+        h('label', { className: 'atlas-field' }, h('span', { className: 'atlas-field-label' }, t.routeEffort),
+          h('select', { className: 'atlas-input', value: draft.route.effort, 'aria-label': t.routeEffort, disabled: !draft.route.model || !selectedEfforts.length, onChange: e => setRoute('effort', e.target.value) },
+            h('option', { value: '' }, t.selectEffort),
+            selectedEfforts.map(effort => h('option', { key: effort.id, value: effort.id, title: effort.description ?? '' }, effort.name && effort.name !== effort.id ? `${effort.name} (${effort.id})` : effort.id)),
+            draft.route.effort && !effortKnown ? h('option', { value: draft.route.effort }, `${draft.route.effort} · ${t.unavailableRoute}`) : null,
+          ),
+        ),
+        defaultSelection ? h('div', { className: 'atlas-form-actions' },
+          h('span', { className: 'atlas-settings-hint' }, `${t.modelDefaultLabel}: ${defaultModelText}`),
+          h('button', { type: 'button', className: 'atlas-btn', onClick: () => setDraft(prev => ({ ...prev, route: { provider: defaultSelection.provider, model: defaultSelection.model, effort: defaultSelection.reasoningEffort ?? '' } })) }, t.useDefaultModel),
+        ) : null,
+        modelCatalog.failures?.length ? h('span', { className: 'atlas-settings-hint' }, t.localModelsError.replace('{error}', modelCatalog.failures.map(item => `${item.name ?? item.id}: ${item.message}`).join('; '))) : null,
+        h('span', { className: 'atlas-settings-hint' }, t.routeHint),
+      ) : routeEditor;
       const submit = event => {
         event.preventDefault(); if (!valid || saving) return;
         if (routeOnly) { onSave({ id: draft.id, route: { ...draft.route } }); return; }
@@ -954,7 +975,7 @@ window.__ModuleLoader__.load({
       if (routeOnly) return h('form', { className: 'atlas-settings-form', onSubmit: submit },
         h('h3', null, t.modelOnlyTitle),
         h('span', { className: 'atlas-settings-hint' }, t.modelOnlyHint),
-        routeEditor,
+        modelOnlyRouteEditor,
         error ? h('div', { className: 'atlas-note', 'data-error': 'true', role: 'alert' }, error) : null,
         h('div', { className: 'atlas-form-actions' },
           h('button', { type: 'submit', className: 'atlas-btn', 'data-primary': 'true', disabled: !valid || saving }, saving ? t.saving : t.save),
@@ -1274,7 +1295,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'atlas-btn', disabled: importing, onClick: () => { setImportOpen(false); setImportError(null); } }, t.close),
         ),
       ) : null;
-      const editorView = editor ? (editor.kind === 'employee'
+      const editorView = editor && !(editor.kind === 'employee' && editor.mode === 'model') ? (editor.kind === 'employee'
         ? h(EmployeeEditor, { key: `employee-${editor.mode}-${editor.original?.id ?? 'new'}`, initial: editor.original, editing: editor.mode === 'edit', routeOnly: editor.mode === 'model', organization: data, t, onCancel: () => { setEditor(null); setEditorError(null); }, onSave: saveEmployee, saving, error: editorError })
         : h(CompanyEditor, { key: `company-${editor.mode}-${editor.original?.id ?? 'new'}`, initial: editor.original, editing: editor.mode === 'edit', organization: data, t, onCancel: () => { setEditor(null); setEditorError(null); }, onSave: saveCompany, saving, error: editorError })) : null;
       const companyCards = companies.map(company => {
@@ -1298,6 +1319,9 @@ window.__ModuleLoader__.load({
       const selectableNames = new Set((data.installedSkills ?? []).filter(skill => skill.modelInvocable !== false).map(skill => skill.name));
       const employeeCards = employees.map(employee => {
         const custom = employee.source === 'custom';
+        const inlineModelEditor = editor?.kind === 'employee' && editor.mode === 'model' && editor.original?.id === employee.id
+          ? h('div', { className: 'atlas-inline-editor' }, h(EmployeeEditor, { key: `employee-model-${employee.id}`, initial: editor.original, editing: false, routeOnly: true, organization: data, t, onCancel: () => { setEditor(null); setEditorError(null); }, onSave: saveEmployee, saving, error: editorError }))
+          : null;
         return h('article', { className: 'atlas-entity', key: employee.id, 'data-entity': 'employee', 'data-id': employee.id, 'data-source': employee.source },
           h('div', { className: 'atlas-entity-head' }, h('span', { className: 'atlas-entity-name' }, employee.name), h('span', { className: 'atlas-id' }, employee.id), h('span', { className: 'atlas-badge', 'data-source': employee.source }, sourceLabel(employee.source))),
           employee.description ? h('p', { className: 'atlas-entity-desc' }, employee.description) : null,
@@ -1314,6 +1338,7 @@ window.__ModuleLoader__.load({
             custom ? h('button', { type: 'button', className: 'atlas-btn', 'data-danger': 'true', onClick: () => remove('employee', employee) }, t.delete) : null,
             custom ? null : h('span', { className: 'atlas-settings-hint' }, t.readOnly),
           ),
+          inlineModelEditor,
         );
       });
       const list = tab === 'companies' ? (companyCards.length ? companyCards : h('p', { className: 'atlas-settings-empty' }, t.noCompanies)) : tab === 'employees' ? (employeeCards.length ? employeeCards : h('p', { className: 'atlas-settings-empty' }, t.noEmployees)) : h(RunHistory, { history, t, lang, organization: data });

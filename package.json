@@ -1,6 +1,6 @@
 {
   "name": "dsh-workflow-atlas",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Self-contained Workflow Atlas plugin for DSH: 33 built-in duty profiles and 6 company presets with advisory recommendedSkills, per-position default model routes, custom companies and employees, user-selected main leader, interactive staffing confirmation of employees, independent reviewers and installed DSH skills, lane-scoped plan revisions, a reusable Planner and Reviewer session per lane, reload-safe bounded child-attempt accounting, readable human approvals and a native composer dock.",
   "license": "MIT",
   "repository": {
